@@ -1482,7 +1482,10 @@ fn load_usage(
         env_map,
         OmpOperation::Usage,
     )?;
-    Ok(parse_usage_snapshot_with_reserve(&value, codex_global_reserve(config)))
+    Ok(parse_usage_snapshot_with_reserve(
+        &value,
+        codex_global_reserve(config),
+    ))
 }
 
 #[derive(Default)]
@@ -1539,16 +1542,23 @@ fn parse_usage_snapshot_at_with_reserve(
     // A provider summary is also the legacy fallback for unidentified model
     // families. Preserve that estimate rather than accidentally extending
     // ordinary chat authority to an unclassified model. No second CLI read.
-    if authorities.iter().any(|authority| *authority != CodexChatAuthority::Baseline) {
+    if authorities
+        .iter()
+        .any(|authority| *authority != CodexChatAuthority::Baseline)
+    {
         let filter = Some("openai-codex");
         let mut baseline = parse_usage_reports(value, &[], filter);
         let baseline_accounts = parse_usage_accounts(value, &[], filter);
         apply_account_routing_to_usage(&mut baseline, &baseline_accounts);
-        if let (Some(baseline), Some(current)) =
-            (baseline.get("openai-codex"), providers.get_mut("openai-codex"))
-        {
+        if let (Some(baseline), Some(current)) = (
+            baseline.get("openai-codex"),
+            providers.get_mut("openai-codex"),
+        ) {
             current.unclassified_model_status = Some(
-                baseline.families.get(&ModelFamily::General).cloned()
+                baseline
+                    .families
+                    .get(&ModelFamily::General)
+                    .cloned()
                     .unwrap_or_else(|| summarize_provider_usage(baseline)),
             );
         }
@@ -1611,7 +1621,11 @@ fn parse_usage_accounts(
     let mut seen = BTreeSet::new();
     let included_provider = |report: &Value| {
         provider_filter.is_none_or(|provider| {
-            report.get("provider").and_then(Value::as_str).map(str::trim) == Some(provider)
+            report
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                == Some(provider)
         })
     };
 
@@ -1668,7 +1682,8 @@ fn exact_credit_balance(balance: &str) -> Option<String> {
         return None;
     }
     let digits = balance.strip_prefix('-').unwrap_or(balance);
-    let valid_part = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let valid_part =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     let valid = match digits.split_once('.') {
         Some((whole, fraction)) => valid_part(whole) && valid_part(fraction),
         None => valid_part(digits),
@@ -1738,8 +1753,10 @@ fn parse_usage_report_account(
     // Keep the balance and reported flags even when the claimed funding source
     // contradicts the meter or another report for the same account.
     if let Some(credits) = credits.as_mut() {
-        if matches!(authority, CodexChatAuthority::Denied | CodexChatAuthority::UnverifiedFunding)
-            && matches!(credits.funding.as_str(), "included" | "credits")
+        if matches!(
+            authority,
+            CodexChatAuthority::Denied | CodexChatAuthority::UnverifiedFunding
+        ) && matches!(credits.funding.as_str(), "included" | "credits")
         {
             credits.funding = "unknown".to_owned();
         }
@@ -2436,15 +2453,23 @@ enum CodexChatAuthority {
 }
 
 fn codex_report_keys(report: &Value) -> BTreeSet<String> {
-    if report.get("provider").and_then(Value::as_str).map(str::trim) != Some("openai-codex") {
+    if report
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        != Some("openai-codex")
+    {
         return BTreeSet::new();
     }
     // Use the existing card identity, plus the explicit account ID when
     // present so an extra accountKey cannot disguise a duplicate seat.
     let mut keys = BTreeSet::from([format!("identity:{}", usage_account_identity(report, 0))]);
-    for value in [report.get("accountId"), report.pointer("/metadata/accountId")]
-        .into_iter()
-        .flatten()
+    for value in [
+        report.get("accountId"),
+        report.pointer("/metadata/accountId"),
+    ]
+    .into_iter()
+    .flatten()
     {
         if let Some(id) = value.as_str().map(str::trim).filter(|id| !id.is_empty()) {
             keys.insert(format!("account-id:{id}"));
@@ -2499,7 +2524,8 @@ fn codex_report_authorities(
             // Retain their pre-existing estimate without adding new relief.
             let anonymous = report_keys.len() == 1 && report_keys.contains("identity:row:0");
             let authority = codex_report_authority(report, now, duplicate && !anonymous, reserve);
-            if duplicate && anonymous
+            if duplicate
+                && anonymous
                 && matches!(
                     authority,
                     CodexChatAuthority::LegacyAllowed
@@ -2559,7 +2585,9 @@ fn codex_global_reserve(config: &Value) -> CodexGlobalReserve {
         return CodexGlobalReserve::Inactive;
     }
     CodexGlobalReserve::PossibleFailClosed(reserve_pct(
-        config.get("retry.usageReservePct").and_then(|entry| entry.get("value")),
+        config
+            .get("retry.usageReservePct")
+            .and_then(|entry| entry.get("value")),
     ))
 }
 
@@ -2634,7 +2662,9 @@ fn codex_report_authority(
         return Denied;
     }
     let metadata = report.get("metadata").unwrap_or(&Value::Null);
-    let chat = metadata.pointer("/meterStates/chat").unwrap_or(&Value::Null);
+    let chat = metadata
+        .pointer("/meterStates/chat")
+        .unwrap_or(&Value::Null);
     let denies = |meter: &Value| {
         meter.get("allowed").and_then(Value::as_bool) == Some(false)
             || meter.get("limitReached").and_then(Value::as_bool) == Some(true)
@@ -2656,21 +2686,31 @@ fn codex_report_authority(
                 Some("openai-codex:spend-cap") => caps.push(limit),
                 _ if matches!(
                     limit.get("id").and_then(Value::as_str),
-                    Some("openai-codex:primary" | "openai-codex:secondary" | "openai-codex:spend-cap")
-                ) => malformed_ordinary = true,
+                    Some(
+                        "openai-codex:primary"
+                            | "openai-codex:secondary"
+                            | "openai-codex:spend-cap"
+                    )
+                ) =>
+                {
+                    malformed_ordinary = true
+                }
                 _ => {}
             }
         }
     }
     let positive = allows(metadata) && allows(chat);
     let fresh = codex_fresh_report(report, now);
-    let all_plan_limits_usable = !plans.is_empty() && plans.iter().all(|limit| codex_usable_limit(limit));
+    let all_plan_limits_usable =
+        !plans.is_empty() && plans.iter().all(|limit| codex_usable_limit(limit));
     let all_caps_usable = caps.iter().all(|limit| codex_usable_limit(limit));
 
     let funding = if report.get("credits").is_none() {
         // 19.8.15 had explicit positive meter state and the warning without
         // normalized credits. Do not ignore a cap based on that older wire.
-        if malformed_ordinary || !positive || !all_caps_usable
+        if malformed_ordinary
+            || !positive
+            || !all_caps_usable
             || (!plans.is_empty() && !all_plan_limits_usable)
         {
             return Baseline;
@@ -2695,7 +2735,8 @@ fn codex_report_authority(
                 if malformed_ordinary || credits.included_usage_allowed != Some(true) {
                     return UnverifiedFunding;
                 }
-                if !positive || !all_plan_limits_usable
+                if !positive
+                    || !all_plan_limits_usable
                     || caps.iter().any(|limit| codex_raw_fraction(limit).is_none())
                 {
                     // Incomplete or contradictory current funding evidence
@@ -2724,7 +2765,9 @@ fn codex_report_authority(
                     || !all_caps_usable
                     || credits.overage_limit_reached == Some(true)
                     || credits.spend_cap_reached == Some(true)
-                    || (caps.iter().any(|limit| codex_raw_fraction(limit) == Some(1.0))
+                    || (caps
+                        .iter()
+                        .any(|limit| codex_raw_fraction(limit) == Some(1.0))
                         && credits.spend_cap_reached != Some(false))
                 {
                     return Denied;
@@ -2780,7 +2823,10 @@ fn routing_usage_status(
     // the meter still serves. A clamped or inferred fraction is not evidence.
     if let Some(used) = codex_raw_fraction(limit) {
         if used >= 0.999 && limit.get("status").and_then(Value::as_str) == Some("warning") {
-            let label = limit.get("label").and_then(Value::as_str).unwrap_or("Usage");
+            let label = limit
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Usage");
             return Some(UsageStatus {
                 available: true,
                 status: "limited".to_owned(),
@@ -5337,26 +5383,30 @@ providers:
 
     #[test]
     fn antigravity_usage_is_applied_per_model_family_across_accounts() {
-        let usage = parse_usage_reports(&serde_json::json!({
-            "reports": [
-                {
-                    "provider": "google-antigravity",
-                    "limits": [
-                        {"id": "anthropic", "label": "Usage (Anthropic)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
-                        {"id": "openai", "label": "Usage (OpenAI)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
-                        {"id": "google", "label": "Usage (Google)", "amount": {"usedFraction": 0.0}, "status": "ok"}
-                    ]
-                },
-                {
-                    "provider": "google-antigravity",
-                    "limits": [
-                        {"id": "anthropic", "label": "Usage (Anthropic)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
-                        {"id": "openai", "label": "Usage (OpenAI)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
-                        {"id": "google", "label": "Usage (Google)", "amount": {"usedFraction": 0.23}, "status": "ok"}
-                    ]
-                }
-            ]
-        }), &[], None);
+        let usage = parse_usage_reports(
+            &serde_json::json!({
+                "reports": [
+                    {
+                        "provider": "google-antigravity",
+                        "limits": [
+                            {"id": "anthropic", "label": "Usage (Anthropic)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
+                            {"id": "openai", "label": "Usage (OpenAI)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
+                            {"id": "google", "label": "Usage (Google)", "amount": {"usedFraction": 0.0}, "status": "ok"}
+                        ]
+                    },
+                    {
+                        "provider": "google-antigravity",
+                        "limits": [
+                            {"id": "anthropic", "label": "Usage (Anthropic)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
+                            {"id": "openai", "label": "Usage (OpenAI)", "amount": {"usedFraction": 1.0}, "status": "exhausted"},
+                            {"id": "google", "label": "Usage (Google)", "amount": {"usedFraction": 0.23}, "status": "ok"}
+                        ]
+                    }
+                ]
+            }),
+            &[],
+            None,
+        );
         let mut models = vec![
             model("google-antigravity", "gemini-3.1-pro"),
             model("google-antigravity", "tab_flash_lite_preview"),
@@ -5380,16 +5430,20 @@ providers:
 
     #[test]
     fn one_available_account_keeps_the_model_family_available() {
-        let usage = parse_usage_reports(&serde_json::json!({
-            "reports": [
-                {"provider": "google-antigravity", "limits": [
-                    {"label": "Usage (Google)", "amount": {"usedFraction": 1.0}, "status": "exhausted"}
-                ]},
-                {"provider": "google-antigravity", "limits": [
-                    {"label": "Usage (Google)", "amount": {"usedFraction": 0.4}, "status": "ok"}
-                ]}
-            ]
-        }), &[], None);
+        let usage = parse_usage_reports(
+            &serde_json::json!({
+                "reports": [
+                    {"provider": "google-antigravity", "limits": [
+                        {"label": "Usage (Google)", "amount": {"usedFraction": 1.0}, "status": "exhausted"}
+                    ]},
+                    {"provider": "google-antigravity", "limits": [
+                        {"label": "Usage (Google)", "amount": {"usedFraction": 0.4}, "status": "ok"}
+                    ]}
+                ]
+            }),
+            &[],
+            None,
+        );
         let mut models = vec![model("google-antigravity", "gemini-3.1-pro")];
         apply_usage_to_models(&mut models, &usage);
         assert!(models[0].available);
@@ -5399,18 +5453,22 @@ providers:
 
     #[test]
     fn anthropic_shared_and_tier_limits_stay_correlated_per_account() {
-        let usage = parse_usage_reports(&serde_json::json!({
-            "reports": [
-                {"provider": "anthropic", "limits": [
-                    {"id": "anthropic:5h", "label": "Claude 5 Hour", "scope": {"shared": true}, "amount": {"usedFraction": 1.0}, "status": "exhausted"},
-                    {"id": "anthropic:7d:fable", "label": "Claude 7 Day (Fable)", "scope": {"tier": "fable"}, "amount": {"usedFraction": 0.2}, "status": "ok"}
-                ]},
-                {"provider": "anthropic", "limits": [
-                    {"id": "anthropic:5h", "label": "Claude 5 Hour", "scope": {"shared": true}, "amount": {"usedFraction": 0.2}, "status": "ok"},
-                    {"id": "anthropic:7d:fable", "label": "Claude 7 Day (Fable)", "scope": {"tier": "fable"}, "amount": {"usedFraction": 1.0}, "status": "exhausted"}
-                ]}
-            ]
-        }), &[], None);
+        let usage = parse_usage_reports(
+            &serde_json::json!({
+                "reports": [
+                    {"provider": "anthropic", "limits": [
+                        {"id": "anthropic:5h", "label": "Claude 5 Hour", "scope": {"shared": true}, "amount": {"usedFraction": 1.0}, "status": "exhausted"},
+                        {"id": "anthropic:7d:fable", "label": "Claude 7 Day (Fable)", "scope": {"tier": "fable"}, "amount": {"usedFraction": 0.2}, "status": "ok"}
+                    ]},
+                    {"provider": "anthropic", "limits": [
+                        {"id": "anthropic:5h", "label": "Claude 5 Hour", "scope": {"shared": true}, "amount": {"usedFraction": 0.2}, "status": "ok"},
+                        {"id": "anthropic:7d:fable", "label": "Claude 7 Day (Fable)", "scope": {"tier": "fable"}, "amount": {"usedFraction": 1.0}, "status": "exhausted"}
+                    ]}
+                ]
+            }),
+            &[],
+            None,
+        );
         let mut models = vec![
             model("anthropic", "claude-fable-4-5"),
             model("anthropic", "claude-opus-4-6"),
@@ -5483,11 +5541,7 @@ providers:
         now: Option<u64>,
         chat: bool,
     ) -> OmpAccountUsageInfo {
-        assert_codex_credit_route_status(
-            report,
-            now,
-            if chat { "limited" } else { "exhausted" },
-        )
+        assert_codex_credit_route_status(report, now, if chat { "limited" } else { "exhausted" })
     }
 
     fn assert_codex_credit_route_status(
@@ -5505,7 +5559,15 @@ providers:
             .find(|route| route.id == "counter:openai")
             .unwrap();
         assert_eq!(route.routing_eligible, chat, "{report}");
-        assert_eq!(route.status, if expected_status == "ok" { "ready" } else { expected_status }, "{report}");
+        assert_eq!(
+            route.status,
+            if expected_status == "ok" {
+                "ready"
+            } else {
+                expected_status
+            },
+            "{report}"
+        );
         assert_eq!(
             snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available,
             chat,
@@ -5518,10 +5580,16 @@ providers:
         apply_usage_to_models(&mut models, &snapshot.providers);
         assert_eq!(models[0].available, chat, "{report}");
         assert_eq!(models[0].status, expected_status);
-        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status, expected_status);
+        assert_eq!(
+            snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status,
+            expected_status
+        );
         assert!(!models[1].available, "{report}");
         assert_eq!(snapshot.observed_at, Some(CREDIT_REPORT_NOW));
-        assert_eq!(account.fetched_at, report.get("fetchedAt").and_then(Value::as_u64));
+        assert_eq!(
+            account.fetched_at,
+            report.get("fetchedAt").and_then(Value::as_u64)
+        );
         (*account).clone()
     }
 
@@ -5547,7 +5615,12 @@ providers:
         assert_codex_credit_route(&report, true);
         // A contradictory display label cannot promote an actual Spark route.
         report["limits"][0]["label"] = serde_json::json!("Spark");
-        let authority = codex_report_authority(&report, Some(CREDIT_REPORT_NOW), false, CodexGlobalReserve::Inactive);
+        let authority = codex_report_authority(
+            &report,
+            Some(CREDIT_REPORT_NOW),
+            false,
+            CodexGlobalReserve::Inactive,
+        );
         let routes = routes_from_usage_report("openai-codex", &report, authority);
         assert!(routes.iter().all(|route| !route.routing_eligible));
         assert_eq!(
@@ -5583,8 +5656,11 @@ providers:
             &serde_json::json!({"reports": [report.clone()]}),
             Some(CREDIT_REPORT_NOW),
         );
-        let route = snapshot.accounts[0].routes.iter()
-            .find(|route| route.id == "counter:openai").unwrap();
+        let route = snapshot.accounts[0]
+            .routes
+            .iter()
+            .find(|route| route.id == "counter:openai")
+            .unwrap();
         assert!(route.routing_eligible);
         assert_eq!(route.status, "ready");
 
@@ -5607,35 +5683,70 @@ providers:
     #[test]
     fn codex_credit_balance_never_promotes_unknown_refused_reserved_or_unrelated_quota() {
         for case in [
-            "missing-verdict", "missing-chat", "top-refusal", "chat-refusal", "limit-reached",
-            "blocked", "unknown", "spend-cap", "overage-cap", "malformed-unit", "malformed-flag",
-            "unsupported-meter", "wrong-scope", "wrong-account", "api-key", "conflicting-credential",
-            "padded-provider", "included-denied", "reserve", "unknown-reserve",
-            "exhausted-status", "wrong-unit", "wrong-window", "missing-window", "project-scope",
-            "org-scope", "conflicting-account-id", "fraction-outside-range",
+            "missing-verdict",
+            "missing-chat",
+            "top-refusal",
+            "chat-refusal",
+            "limit-reached",
+            "blocked",
+            "unknown",
+            "spend-cap",
+            "overage-cap",
+            "malformed-unit",
+            "malformed-flag",
+            "unsupported-meter",
+            "wrong-scope",
+            "wrong-account",
+            "api-key",
+            "conflicting-credential",
+            "padded-provider",
+            "included-denied",
+            "reserve",
+            "unknown-reserve",
+            "exhausted-status",
+            "wrong-unit",
+            "wrong-window",
+            "missing-window",
+            "project-scope",
+            "org-scope",
+            "conflicting-account-id",
+            "fraction-outside-range",
         ] {
             let mut report = codex_credit_report();
             report["credits"] = funded_credit_block();
             match case {
                 "missing-verdict" => {
-                    report["metadata"].as_object_mut().unwrap().remove("allowed");
+                    report["metadata"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("allowed");
                 }
                 "missing-chat" => {
-                    report["metadata"].as_object_mut().unwrap().remove("meterStates");
+                    report["metadata"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("meterStates");
                 }
                 "top-refusal" => report["metadata"]["allowed"] = serde_json::json!(false),
-                "chat-refusal" => report["metadata"]["meterStates"]["chat"]["allowed"] = serde_json::json!(false),
+                "chat-refusal" => {
+                    report["metadata"]["meterStates"]["chat"]["allowed"] = serde_json::json!(false)
+                }
                 "limit-reached" => report["metadata"]["limitReached"] = serde_json::json!(true),
                 "blocked" | "unknown" => report["credits"]["funding"] = serde_json::json!(case),
                 "spend-cap" => report["credits"]["spendCapReached"] = serde_json::json!(true),
                 "overage-cap" => report["credits"]["overageLimitReached"] = serde_json::json!(true),
                 "malformed-unit" => report["credits"]["unit"] = serde_json::json!("usd"),
                 "malformed-flag" => report["credits"]["hasCredits"] = serde_json::json!("true"),
-                "unsupported-meter" => report["limits"][0]["id"] = serde_json::json!("openai-codex:other:primary"),
-                "wrong-scope" => report["limits"][0]["scope"]["modelId"] = serde_json::json!("another/model"),
+                "unsupported-meter" => {
+                    report["limits"][0]["id"] = serde_json::json!("openai-codex:other:primary")
+                }
+                "wrong-scope" => {
+                    report["limits"][0]["scope"]["modelId"] = serde_json::json!("another/model")
+                }
                 "wrong-account" => {
                     report["metadata"]["accountId"] = serde_json::json!("synthetic-owner");
-                    report["limits"][0]["scope"]["accountId"] = serde_json::json!("synthetic-other");
+                    report["limits"][0]["scope"]["accountId"] =
+                        serde_json::json!("synthetic-other");
                 }
                 "api-key" => report["credentialType"] = serde_json::json!("api_key"),
                 "conflicting-credential" => {
@@ -5647,21 +5758,40 @@ providers:
                     report["credits"]["funding"] = serde_json::json!("included");
                     report["credits"]["includedUsageAllowed"] = serde_json::json!(false);
                 }
-                "reserve" => report["policy"] = serde_json::json!({"state": "inside-reserve", "reservePct": 10}),
-                "unknown-reserve" => report["policy"] = serde_json::json!({"state": "unknown"}),
-                "exhausted-status" => report["limits"][0]["status"] = serde_json::json!("exhausted"),
-                "wrong-unit" => report["limits"][0]["amount"]["unit"] = serde_json::json!("credits"),
-                "wrong-window" => report["limits"][0]["scope"]["windowId"] = serde_json::json!("wrong"),
-                "missing-window" => {
-                    report["limits"][0]["scope"].as_object_mut().unwrap().remove("windowId");
+                "reserve" => {
+                    report["policy"] =
+                        serde_json::json!({"state": "inside-reserve", "reservePct": 10})
                 }
-                "project-scope" => report["limits"][0]["scope"]["projectId"] = serde_json::json!("synthetic-project"),
-                "org-scope" => report["limits"][0]["scope"]["orgId"] = serde_json::json!("synthetic-org"),
+                "unknown-reserve" => report["policy"] = serde_json::json!({"state": "unknown"}),
+                "exhausted-status" => {
+                    report["limits"][0]["status"] = serde_json::json!("exhausted")
+                }
+                "wrong-unit" => {
+                    report["limits"][0]["amount"]["unit"] = serde_json::json!("credits")
+                }
+                "wrong-window" => {
+                    report["limits"][0]["scope"]["windowId"] = serde_json::json!("wrong")
+                }
+                "missing-window" => {
+                    report["limits"][0]["scope"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("windowId");
+                }
+                "project-scope" => {
+                    report["limits"][0]["scope"]["projectId"] =
+                        serde_json::json!("synthetic-project")
+                }
+                "org-scope" => {
+                    report["limits"][0]["scope"]["orgId"] = serde_json::json!("synthetic-org")
+                }
                 "conflicting-account-id" => {
                     report["accountId"] = serde_json::json!("synthetic-owner");
                     report["metadata"]["accountId"] = serde_json::json!("synthetic-other");
                 }
-                "fraction-outside-range" => report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(2.0),
+                "fraction-outside-range" => {
+                    report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(2.0)
+                }
                 _ => unreachable!(),
             }
             if case == "fraction-outside-range" {
@@ -5687,7 +5817,12 @@ providers:
             "unit": "credits", "balance": "0", "funding": "included", "hasCredits": false,
             "includedUsageAllowed": true
         });
-        let authority = codex_report_authority(&report, Some(CREDIT_REPORT_NOW), false, CodexGlobalReserve::Inactive);
+        let authority = codex_report_authority(
+            &report,
+            Some(CREDIT_REPORT_NOW),
+            false,
+            CodexGlobalReserve::Inactive,
+        );
         let account = parse_usage_report_account(&report, 0, authority).unwrap();
         assert_eq!(
             serde_json::to_value(account).unwrap()["credits"],
@@ -5704,7 +5839,9 @@ providers:
         ] {
             report["credits"]["balance"] = serde_json::json!(balance);
             assert_eq!(
-                parse_account_credits("openai-codex", &report).unwrap().balance,
+                parse_account_credits("openai-codex", &report)
+                    .unwrap()
+                    .balance,
                 expected
             );
         }
@@ -5722,19 +5859,26 @@ providers:
         funded["credits"] = funded_credit_block();
         let mut blocked = codex_credit_report();
         blocked["metadata"]["email"] = serde_json::json!("other@example.test");
-        blocked["credits"] = serde_json::json!({"unit": "credits", "balance": "0", "funding": "blocked"});
+        blocked["credits"] =
+            serde_json::json!({"unit": "credits", "balance": "0", "funding": "blocked"});
         blocked["metadata"]["allowed"] = serde_json::json!(false);
         blocked["limits"][0]["status"] = serde_json::json!("exhausted");
-        let accounts = parse_usage_snapshot_at(&serde_json::json!({
-            "reports": [funded, blocked],
-            "accountsWithoutUsage": [{"provider": "openai-codex", "email": "missing@example.test", "credits": funded_credit_block()}],
-            "disabledCredentials": [{"provider": "openai-codex", "email": "disabled@example.test", "credits": funded_credit_block()}]
-        }), Some(CREDIT_REPORT_NOW));
+        let accounts = parse_usage_snapshot_at(
+            &serde_json::json!({
+                "reports": [funded, blocked],
+                "accountsWithoutUsage": [{"provider": "openai-codex", "email": "missing@example.test", "credits": funded_credit_block()}],
+                "disabledCredentials": [{"provider": "openai-codex", "email": "disabled@example.test", "credits": funded_credit_block()}]
+            }),
+            Some(CREDIT_REPORT_NOW),
+        );
         let balances: BTreeSet<_> = accounts
             .accounts
             .iter()
             .filter_map(|account| {
-                account.credits.as_ref().and_then(|credits| credits.balance.clone())
+                account
+                    .credits
+                    .as_ref()
+                    .and_then(|credits| credits.balance.clone())
             })
             .collect();
         assert_eq!(
@@ -5742,15 +5886,22 @@ providers:
             BTreeSet::from(["62170.7214510000".to_owned(), "0".to_owned()])
         );
         assert_eq!(
-            accounts.accounts.iter().filter(|account| account.credits.is_some()).count(),
+            accounts
+                .accounts
+                .iter()
+                .filter(|account| account.credits.is_some())
+                .count(),
             2
         );
         assert_eq!(
-            accounts.accounts.iter().filter(|account| account.routing_eligible).count(),
+            accounts
+                .accounts
+                .iter()
+                .filter(|account| account.routing_eligible)
+                .count(),
             1
         );
     }
-
 
     #[test]
     fn codex_plan_overage_requires_reported_credits_or_unlimited_not_the_balance() {
@@ -5765,8 +5916,14 @@ providers:
         assert_eq!(credits.has_credits, Some(false));
 
         report["credits"]["balance"] = serde_json::json!("62170.7214510000");
-        report["credits"].as_object_mut().unwrap().remove("hasCredits");
-        report["credits"].as_object_mut().unwrap().remove("unlimited");
+        report["credits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hasCredits");
+        report["credits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("unlimited");
         assert_codex_credit_route(&report, false);
         report["credits"]["hasCredits"] = serde_json::json!(false);
         report["credits"]["unlimited"] = serde_json::json!(true);
@@ -5782,7 +5939,10 @@ providers:
     fn codex_credit_funded_plan_and_seat_do_not_ignore_their_spend_cap() {
         let mut report = codex_credit_report();
         report["credits"] = funded_credit_block();
-        report["limits"].as_array_mut().unwrap().push(credit_spend_cap("exhausted"));
+        report["limits"]
+            .as_array_mut()
+            .unwrap()
+            .push(credit_spend_cap("exhausted"));
         for status in ["exhausted", "unknown", "blocked"] {
             report["limits"][2]["status"] = serde_json::json!(status);
             let account = assert_codex_credit_route(&report, false);
@@ -5790,7 +5950,10 @@ providers:
         }
         report["limits"][2]["status"] = serde_json::json!("warning");
         assert_codex_credit_route(&report, true);
-        report["credits"].as_object_mut().unwrap().remove("spendCapReached");
+        report["credits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("spendCapReached");
         assert_codex_credit_route(&report, false);
         report["limits"][2]["amount"]["usedFraction"] = serde_json::json!(0.4);
         report["limits"][2]["status"] = serde_json::json!("ok");
@@ -5817,7 +5980,10 @@ providers:
             "funding": "credits", "spendCapReached": false
         });
         assert_codex_credit_route(&report, true);
-        report["credits"].as_object_mut().unwrap().remove("spendCapReached");
+        report["credits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("spendCapReached");
         assert_codex_credit_route(&report, false);
         report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.4);
         report["limits"][0]["status"] = serde_json::json!("ok");
@@ -5827,10 +5993,14 @@ providers:
         assert_codex_credit_route_status(&report, Some(CREDIT_REPORT_NOW), "unavailable");
         report["limits"][0]["status"] = serde_json::json!("ok");
         let snapshot = parse_usage_snapshot_at(
-            &serde_json::json!({"reports": [report]}), Some(CREDIT_REPORT_NOW)
+            &serde_json::json!({"reports": [report]}),
+            Some(CREDIT_REPORT_NOW),
         );
         assert!(snapshot.accounts[0].routing_eligible);
-        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status, "ok");
+        assert_eq!(
+            snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status,
+            "ok"
+        );
     }
 
     #[test]
@@ -5855,7 +6025,10 @@ providers:
                 let account = assert_codex_credit_route(&report, false);
                 if normalized {
                     // The balance and funding are still historical reported data.
-                    assert_eq!(account.credits.unwrap().balance.as_deref(), Some("62170.7214510000"));
+                    assert_eq!(
+                        account.credits.unwrap().balance.as_deref(),
+                        Some("62170.7214510000")
+                    );
                 }
             }
             report.as_object_mut().unwrap().remove("fetchedAt");
@@ -5865,7 +6038,8 @@ providers:
             // Losing the envelope timestamp is not a new account fetch.
             report.as_object_mut().unwrap().remove("fetchedAt");
             let snapshot = parse_usage_snapshot_at(
-                &serde_json::json!({"reports": [report]}), Some(CREDIT_REPORT_NOW)
+                &serde_json::json!({"reports": [report]}),
+                Some(CREDIT_REPORT_NOW),
             );
             assert_eq!(snapshot.observed_at, None);
             assert!(!snapshot.accounts[0].routing_eligible);
@@ -5883,18 +6057,28 @@ providers:
         report["limits"][0]["status"] = serde_json::json!("ok");
         report["limits"][1]["amount"]["usedFraction"] = serde_json::json!(0.1);
         report["limits"][1]["status"] = serde_json::json!("ok");
-        report["metadata"]["meterStates"]["spark"] = serde_json::json!({"allowed": true, "limitReached": false});
+        report["metadata"]["meterStates"]["spark"] =
+            serde_json::json!({"allowed": true, "limitReached": false});
         report["credits"] = funded_credit_block();
         report["credits"]["funding"] = serde_json::json!("blocked");
         let snapshot = parse_usage_snapshot_at(
-            &serde_json::json!({"reports": [report.clone()]}), Some(CREDIT_REPORT_NOW)
+            &serde_json::json!({"reports": [report.clone()]}),
+            Some(CREDIT_REPORT_NOW),
         );
         let account = &snapshot.accounts[0];
         assert_eq!(account.credits.as_ref().unwrap().funding, "blocked");
         assert_eq!(account.limits[0].used_percent, Some(12.0));
-        assert!(account.routes.iter().any(|route| route.id == "counter:openai" && !route.routing_eligible && route.status == "unavailable"));
+        assert!(account
+            .routes
+            .iter()
+            .any(|route| route.id == "counter:openai"
+                && !route.routing_eligible
+                && route.status == "unavailable"));
         assert_eq!(account.status, "limited");
-        assert!(account.routes.iter().any(|route| route.id == "counter:openai-spark" && route.routing_eligible));
+        assert!(account
+            .routes
+            .iter()
+            .any(|route| route.id == "counter:openai-spark" && route.routing_eligible));
         let mut models = vec![
             model("openai-codex", "gpt-fixture"),
             model("openai-codex", "gpt-fixture-spark"),
@@ -5911,7 +6095,8 @@ providers:
         // summary must also stay unavailable, not falsely exhausted.
         report["limits"].as_array_mut().unwrap().pop();
         let snapshot = parse_usage_snapshot_at(
-            &serde_json::json!({"reports": [report]}), Some(CREDIT_REPORT_NOW)
+            &serde_json::json!({"reports": [report]}),
+            Some(CREDIT_REPORT_NOW),
         );
         assert_eq!(snapshot.accounts[0].status, "unavailable");
         assert_eq!(snapshot.accounts[0].limits[0].used_percent, Some(12.0));
@@ -5934,9 +6119,8 @@ providers:
         for fraction in [0.9990000000000001, 0.9995] {
             report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(fraction);
             report["limits"][0]["status"] = serde_json::json!("warning");
-            let account = assert_codex_credit_route_status(
-                &report, Some(CREDIT_REPORT_NOW), "unavailable"
-            );
+            let account =
+                assert_codex_credit_route_status(&report, Some(CREDIT_REPORT_NOW), "unavailable");
             assert_eq!(account.status, "unavailable");
             assert_eq!(account.limits[0].status, "warning");
             assert_eq!(account.limits[0].used_percent, Some(fraction * 100.0));
@@ -5961,8 +6145,14 @@ providers:
         // omitted. At 100% the normalized window is exhausted without the
         // strict positive chat verdict.
         let mut report = codex_credit_report();
-        report["metadata"].as_object_mut().unwrap().remove("limitReached");
-        report["metadata"]["meterStates"]["chat"].as_object_mut().unwrap().remove("limitReached");
+        report["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("limitReached");
+        report["metadata"]["meterStates"]["chat"]
+            .as_object_mut()
+            .unwrap()
+            .remove("limitReached");
         report["limits"][0]["status"] = serde_json::json!("exhausted");
         report["credits"] = serde_json::json!({
             "unit": "credits", "balance": "12", "funding": "included",
@@ -5983,11 +6173,23 @@ providers:
         report["metadata"]["limitReached"] = serde_json::json!(false);
         report["metadata"]["meterStates"]["chat"]["limitReached"] = serde_json::json!(false);
         report["limits"][0]["status"] = serde_json::json!("warning");
-        assert_eq!(assert_codex_credit_route(&report, true).credits.unwrap().funding, "included");
+        assert_eq!(
+            assert_codex_credit_route(&report, true)
+                .credits
+                .unwrap()
+                .funding,
+            "included"
+        );
         // Positive metadata with an explicitly exhausted current plan window
         // is contradictory too, so no confirmed funding or route.
         report["limits"][0]["status"] = serde_json::json!("exhausted");
-        assert_eq!(assert_codex_credit_route(&report, false).credits.unwrap().funding, "unknown");
+        assert_eq!(
+            assert_codex_credit_route(&report, false)
+                .credits
+                .unwrap()
+                .funding,
+            "unknown"
+        );
     }
 
     #[test]
@@ -6000,7 +6202,9 @@ providers:
         newer["metadata"]["credentialId"] = serde_json::json!(42);
         newer["fetchedAt"] = serde_json::json!(CREDIT_REPORT_NOW - 10_000);
         newer["limits"].as_array_mut().unwrap().pop();
-        assert!(older["limits"].as_array().unwrap().len() > newer["limits"].as_array().unwrap().len());
+        assert!(
+            older["limits"].as_array().unwrap().len() > newer["limits"].as_array().unwrap().len()
+        );
         assert_codex_credit_route(&older, false);
 
         // Exact dedupeUsageReports shape: the richer old report is base, the
@@ -6063,15 +6267,25 @@ providers:
             merged["metadata"]["credentialIds"] = ids;
             let account = assert_codex_credit_route(&merged, true);
             assert_eq!(account.credits.as_ref().unwrap().age_unverified, None);
-            assert!(serde_json::to_value(account).unwrap()["credits"].get("ageUnverified").is_none());
+            assert!(serde_json::to_value(account).unwrap()["credits"]
+                .get("ageUnverified")
+                .is_none());
         }
-        merged["metadata"].as_object_mut().unwrap().remove("credentialId");
+        merged["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("credentialId");
         let account = assert_codex_credit_route(&merged, true);
         assert_eq!(account.credits.as_ref().unwrap().age_unverified, None);
-        merged["metadata"].as_object_mut().unwrap().remove("credentialIds");
+        merged["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("credentialIds");
         let account = assert_codex_credit_route(&merged, true);
         assert_eq!(account.credits.as_ref().unwrap().age_unverified, None);
-        assert!(serde_json::to_value(account).unwrap()["credits"].get("ageUnverified").is_none());
+        assert!(serde_json::to_value(account).unwrap()["credits"]
+            .get("ageUnverified")
+            .is_none());
     }
 
     fn effective_reserve_config(aware: bool, policy: &str, pct: Value) -> Value {
@@ -6089,9 +6303,16 @@ providers:
             codex_global_reserve(config),
         );
         let account = &snapshot.accounts[0];
-        let ordinary = account.routes.iter().find(|route| route.id == "counter:openai").unwrap();
+        let ordinary = account
+            .routes
+            .iter()
+            .find(|route| route.id == "counter:openai")
+            .unwrap();
         assert_eq!(ordinary.routing_eligible, allowed, "{config}, {report}");
-        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available, allowed);
+        assert_eq!(
+            snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available,
+            allowed
+        );
         let mut models = vec![
             model("openai-codex", "gpt-fixture"),
             model("openai-codex", "gpt-fixture-spark"),
@@ -6125,7 +6346,12 @@ providers:
         // zero reserve, even though its backend still reports warning.
         assert_codex_reserve_route(&report, &active_ten, false);
         assert_codex_reserve_route(&report, &active_zero, false);
-        for invalid in [Value::Null, serde_json::json!("0"), serde_json::json!(-1), serde_json::json!(101)] {
+        for invalid in [
+            Value::Null,
+            serde_json::json!("0"),
+            serde_json::json!(-1),
+            serde_json::json!(101),
+        ] {
             let config = effective_reserve_config(true, "fail-closed", invalid);
             assert_codex_reserve_route(&report, &config, false);
         }
@@ -6137,7 +6363,10 @@ providers:
         assert_codex_reserve_route(&report, &active_zero, true);
         assert_codex_reserve_route(&report, &active_ten, false);
         for (pct, allowed) in [
-            (0.01, true), (0.05, false), (0.04999995, false), (0.0499998, true)
+            (0.01, true),
+            (0.05, false),
+            (0.04999995, false),
+            (0.0499998, true),
         ] {
             let config = effective_reserve_config(true, "fail-closed", serde_json::json!(pct));
             assert_codex_reserve_route(&report, &config, allowed);
@@ -6153,7 +6382,10 @@ providers:
         report["policy"]["reserveSource"] = serde_json::json!("global");
         assert_codex_reserve_route(&report, &active_ten, false);
         assert_codex_reserve_route(&report, &active_zero, true);
-        report["policy"].as_object_mut().unwrap().remove("reserveSource");
+        report["policy"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reserveSource");
         assert_codex_reserve_route(&report, &active_ten, false);
         report["policy"]["reserveSource"] = serde_json::json!("override");
         report["policy"]["state"] = serde_json::json!("unknown");
@@ -6166,7 +6398,11 @@ providers:
         report.as_object_mut().unwrap().remove("credits");
         report.as_object_mut().unwrap().remove("policy");
         assert_codex_reserve_route(&report, &active_ten, false);
-        assert_codex_reserve_route(&report, &effective_reserve_config(false, "confirm", serde_json::json!(10)), true);
+        assert_codex_reserve_route(
+            &report,
+            &effective_reserve_config(false, "confirm", serde_json::json!(10)),
+            true,
+        );
     }
 
     #[test]
@@ -6187,7 +6423,14 @@ providers:
             Some(CREDIT_REPORT_NOW),
             codex_global_reserve(&config),
         );
-        assert_eq!(snapshot.accounts.iter().filter(|account| account.routing_eligible).count(), 1);
+        assert_eq!(
+            snapshot
+                .accounts
+                .iter()
+                .filter(|account| account.routing_eligible)
+                .count(),
+            1
+        );
         assert!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].available);
         assert!(!snapshot.providers["openai-codex"].families[&ModelFamily::OpenAiSpark].available);
         assert!(!snapshot.providers["sub2api"].families[&ModelFamily::OpenAi].available);
@@ -6199,14 +6442,20 @@ providers:
         a["credits"]["spendCapReached"] = serde_json::json!(true);
         a["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.04);
         a["limits"][0]["status"] = serde_json::json!("ok");
-        a["limits"].as_array_mut().unwrap().push(credit_spend_cap("exhausted"));
+        a["limits"]
+            .as_array_mut()
+            .unwrap()
+            .push(credit_spend_cap("exhausted"));
         let snapshot = parse_usage_snapshot_at_with_reserve(
             &serde_json::json!({"reports": [a.clone()]}),
             Some(CREDIT_REPORT_NOW),
             codex_global_reserve(&config),
         );
         assert!(snapshot.accounts[0].routing_eligible);
-        assert_eq!(snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status, "ok");
+        assert_eq!(
+            snapshot.providers["openai-codex"].families[&ModelFamily::OpenAi].status,
+            "ok"
+        );
 
         // With no plan, the spend cap is itself the ordinary reserve.
         a["limits"][0] = credit_spend_cap("warning");
@@ -6230,13 +6479,19 @@ providers:
         let mut wire = serde_json::json!({"reports": [report.clone(), report]});
         let snapshot = parse_usage_snapshot_at(&wire, Some(CREDIT_REPORT_NOW));
         assert_eq!(snapshot.accounts.len(), 2);
-        assert!(snapshot.accounts.iter().all(|account| !account.routing_eligible));
+        assert!(snapshot
+            .accounts
+            .iter()
+            .all(|account| !account.routing_eligible));
         for report in wire["reports"].as_array_mut().unwrap() {
             report["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.12);
             report["limits"][0]["status"] = serde_json::json!("ok");
         }
         let snapshot = parse_usage_snapshot_at(&wire, Some(CREDIT_REPORT_NOW));
-        assert!(snapshot.accounts.iter().all(|account| account.routing_eligible));
+        assert!(snapshot
+            .accounts
+            .iter()
+            .all(|account| account.routing_eligible));
     }
 
     #[test]
@@ -6250,9 +6505,13 @@ providers:
         refused["credits"]["funding"] = serde_json::json!("blocked");
         refused["limits"][0]["status"] = serde_json::json!("exhausted");
 
-        for reports in [vec![funded.clone(), refused.clone()], vec![refused.clone(), funded.clone()]] {
+        for reports in [
+            vec![funded.clone(), refused.clone()],
+            vec![refused.clone(), funded.clone()],
+        ] {
             let snapshot = parse_usage_snapshot_at(
-                &serde_json::json!({"reports": reports}), Some(CREDIT_REPORT_NOW)
+                &serde_json::json!({"reports": reports}),
+                Some(CREDIT_REPORT_NOW),
             );
             assert_eq!(snapshot.accounts.len(), 1);
             assert!(!snapshot.accounts[0].routing_eligible);
@@ -6264,9 +6523,13 @@ providers:
         conflicting["metadata"]["accountId"] = serde_json::json!("different-account");
         conflicting["limits"][0]["amount"]["usedFraction"] = serde_json::json!(0.12);
         conflicting["limits"][0]["status"] = serde_json::json!("ok");
-        for reports in [vec![funded.clone(), conflicting.clone()], vec![conflicting, funded.clone()]] {
+        for reports in [
+            vec![funded.clone(), conflicting.clone()],
+            vec![conflicting, funded.clone()],
+        ] {
             let snapshot = parse_usage_snapshot_at(
-                &serde_json::json!({"reports": reports}), Some(CREDIT_REPORT_NOW)
+                &serde_json::json!({"reports": reports}),
+                Some(CREDIT_REPORT_NOW),
             );
             assert_eq!(snapshot.accounts.len(), 1);
             assert!(!snapshot.accounts[0].routing_eligible);
@@ -6282,7 +6545,14 @@ providers:
         other["provider"] = serde_json::json!("sub2api");
         let wire = serde_json::json!({"reports": [funded, refused, independent, other]});
         let snapshot = parse_usage_snapshot_at(&wire, Some(CREDIT_REPORT_NOW));
-        assert_eq!(snapshot.accounts.iter().filter(|account| account.routing_eligible).count(), 1);
+        assert_eq!(
+            snapshot
+                .accounts
+                .iter()
+                .filter(|account| account.routing_eligible)
+                .count(),
+            1
+        );
         let mut models = vec![
             model("openai-codex", "gpt-fixture"),
             model("openai-codex", "gpt-fixture-spark"),
