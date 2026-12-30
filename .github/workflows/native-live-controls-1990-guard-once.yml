@@ -1,0 +1,216 @@
+# One-shot proof only, never merge. Exact unmodified R6 #651. Guard only; no .9 model/reload admission.
+name: One-shot stock OMP 19.9.0 pending-question guard
+on:
+  push:
+    branches: [dot/proof-live-controls-1990-guard-once]
+    paths: ['.github/workflows/native-live-controls-1990-guard-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-live-controls-1990-guard-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-controls-1990-guard-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '5bdd4955eb72f3e570b74d6391683de79da7a327' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 66
+    env:
+      SOURCE_SHA: '5bdd4955eb72f3e570b74d6391683de79da7a327'
+      SOURCE_TREE: '306a0726bce346f7e18ee17eb68662db7b6bd2b9'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product and witness-only files
+        id: admit
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_ARCH" == github-hosted/X64 && ( "$RUNNER_OS" == Linux || "$RUNNER_OS" == Windows ) ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(cat <<'EXPECTED_FILES'
+          A	.github/scripts/native-smoke/live-controls-1990-guard/README.md
+          A	.github/scripts/native-smoke/live-controls-1990-guard/contract.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/host.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh
+          A	.github/scripts/native-smoke/live-controls-1990-guard/marker.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/observer.ts
+          A	.github/scripts/native-smoke/live-controls-1990-guard/provider.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json
+          A	.github/scripts/native-smoke/live-controls-1990-guard/run.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/validate.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs
+          A	.github/workflows/native-live-controls-1990-guard-once.yml
+          EXPECTED_FILES
+          )"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          while IFS=$'\t' read -r status path; do
+            [[ "$status" == A && "$(git ls-tree HEAD -- "$path" | cut -d' ' -f1)" == 100644 ]]
+          done <<< "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          3419f870bd8d374b0f53fd2f67505c83bcdbbae2a58893d081ed587e50f578ea  .github/scripts/native-smoke/live-controls-1990-guard/README.md
+          0a7e3ee0c1fd8ef0afd7dbbeeda02218ef48580d29fd3559c8edf333340f40c0  .github/scripts/native-smoke/live-controls-1990-guard/contract.mjs
+          5e3456c6d8a946ab5d858b6a9b638f97267b3cbb5a22e1797bbd46a48c0c515e  .github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs
+          e83c5bfb61e5e1e3cf4f9eed8a7c30df306319ebef65c60bf7e30e145ff7dc22  .github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs
+          3e6b860beaf536b6cd2cf0cc3ecb1d1166d2653b649fc4c286188f8f1b965da4  .github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs
+          bbc8bab50f30fa32c4c616a8335f8ba9c38a9252bb910bfb4f828ac0d239b66c  .github/scripts/native-smoke/live-controls-1990-guard/host.mjs
+          08dbdde3b1bfd703915c6c0bf760477e14615e89f8b2a060b9c107134dbb03a9  .github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs
+          a276d46a239830c5b54a26de90e8c5c27d55148fffcfc9dd33b9e571b5fa7580  .github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs
+          3a02e46f6d82e3b955d537e127ed237424d4ee3f1bd24a5c8a766a8381fcbd4f  .github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs
+          96a29cfc071b9d8ac729e7a11b55e80b705f4abcfc4d971c4334aa507140651f  .github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs
+          8462454667a728f0818a626cc39db4edce3e04846382cc3bceaf700c664651c4  .github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs
+          a471db270185d2eefeb3686ed46b35557abc9170364ca3d76e9c5a0300f9a493  .github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh
+          8bfa23ae01977ee6dbc54e7eb78aebe54ccaaa58ae5556c6d6fe221b117ec889  .github/scripts/native-smoke/live-controls-1990-guard/marker.mjs
+          1c47b80ebf63eed729ac651350e7cf2f295b0435f5720b1c69104cb22b12787f  .github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs
+          e0f524dc8ea76a3c8b4044dc11675c28db8213c0241aebdcb862c5572078b1c4  .github/scripts/native-smoke/live-controls-1990-guard/observer.ts
+          948288b9b3008efd2bda9410e41745d7cb83b8a6c706478fd6ae84247b63698e  .github/scripts/native-smoke/live-controls-1990-guard/provider.mjs
+          62a742eadf67a8667e7559eb16f8ef8f0b5b215b4dde55c0ef4f12ccb16ec2e9  .github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs
+          191970098545fcb948a8a51b9809dcb7cb2ea81c619c509238abb8242dfb234d  .github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json
+          f2f115d96d59286ff0fae3abd1d78dd4beb3bc7e59cdfd024150c9d18548e6f6  .github/scripts/native-smoke/live-controls-1990-guard/run.mjs
+          67863f499a92111b4bc3892c6219ec736275f7f4d32ff43f22fd24b844365992  .github/scripts/native-smoke/live-controls-1990-guard/validate.mjs
+          6015057c3fc576f861fe90baee47fe7384e368fc8c97906c70e3424d20ac1d0a  .github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+          printf '%s  %s\n' 1b5e13c4245d02ae9516c21bdecda18c922604ee3021016b36c3ec1ddbfae998 product/src-tauri/resources/session-effort-core.mjs | sha256sum --strict -c -
+          printf '%s  %s\n' c2dbbb74f610021a2142ca60fe725dce999daf55508a45706484f87115cfd4d0 product/src-tauri/resources/session-effort.ts | sha256sum --strict -c -
+          mkdir "$RUNNER_TEMP/native-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Bounded proof fixture preflight
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          proof=.github/scripts/native-smoke/live-controls-1990-guard
+          for script in "$proof"/*.mjs; do node --check "$script"; done
+          node --input-type=module --check < "$proof/observer.ts"
+          bash -n "$proof/linux-run.sh"
+          node --test "$proof"/*.test.mjs
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk iproute2 util-linux
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Fetch digest-pinned official standalone OMP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir omp-stock-19.9.0
+          case "$RUNNER_OS" in
+            Linux) asset=omp-linux-x64; dest=omp-stock-19.9.0/omp; size=393497104; digest=567e8faef49761125e8ac6e0e6c02b299c2ca38d9d696f151d130da4d577d142 ;;
+            Windows) asset=omp-windows-x64.exe; dest=omp-stock-19.9.0/omp.exe; size=393955072; digest=94c2ae07e84bc6d4cfc21f91be87dd73ed8bf6339ac814c0197a2a5ab7ed1b9a ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.9.0/$asset" -o "$dest"
+          printf '%s  %s\n' "$digest" "$dest" | sha256sum --strict -c -
+          test "$(wc -c < "$dest" | tr -d '[:space:]')" = "$size"
+          if [[ "$RUNNER_OS" == Linux ]]; then chmod 0700 "$dest"; fi
+          # Official release 503110887; asset Linux 967856133 / Windows 967856141.
+      - name: Exercise actual Desktop with genuine stock question and explicit test answer
+        id: exercise
+        shell: bash
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          proof=.github/scripts/native-smoke/live-controls-1990-guard
+          exercise=0
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node "$proof/run.mjs" || exercise=$?
+          else
+            bash "$proof/linux-run.sh" || exercise=$?
+          fi
+          validation=0
+          node "$proof/validate.mjs" || validation=$?
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+          test "$exercise" = 0
+          test "$validation" = 0
+      - name: Retain bounded structured receipt, including failure
+        if: always()
+        id: retain
+        shell: bash
+        env:
+          ADMIT: ${{ steps.admit.outcome }}
+          EXERCISE: ${{ steps.exercise.outcome }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { appendFileSync, lstatSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import assert from 'node:assert/strict'
+          const e = process.env, dir = join(e.RUNNER_TEMP, 'native-evidence'), f = join(dir, 'yield-guard.json')
+          mkdirSync(dir, {recursive:true, mode:0o700})
+          const d = lstatSync(dir)
+          assert(d.isDirectory() && !d.isSymbolicLink())
+          try { lstatSync(f) } catch (x) {
+            if (x.code !== 'ENOENT') throw x
+            writeFileSync(f, JSON.stringify({source:e.SOURCE_SHA,tree:e.SOURCE_TREE,witness:e.GITHUB_SHA,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,os:e.RUNNER_OS,case:'guard-1990',status:'failed',failure:'before-receipt',admission:e.ADMIT,exercise:e.EXERCISE}), {flag:'wx',mode:0o600})
+          }
+          const s = lstatSync(f)
+          assert(s.isFile() && !s.isSymbolicLink() && s.size <= 128*1024)
+          const r = JSON.parse(readFileSync(f,'utf8'))
+          assert(r.source === e.SOURCE_SHA && r.tree === e.SOURCE_TREE && r.witness === e.GITHUB_SHA && r.case === 'guard-1990' && r.os === e.RUNNER_OS)
+          appendFileSync(e.GITHUB_OUTPUT,'ready=true\n')
+          // Even a receipt marked passed is not acceptance if the exercise,
+          // exact product readback or independent validator step failed.
+          if (e.ADMIT !== 'success' || e.EXERCISE !== 'success' || r.status !== 'passed') process.exitCode = 1
+          JS
+      - name: Upload structured synthetic receipt only
+        if: ${{ always() && steps.retain.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: live-controls-1990-guard-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence/yield-guard.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
