@@ -1,0 +1,124 @@
+name: Private Linux guard containment preflight only
+on:
+  push:
+    branches:
+      - dot/proof-live-controls-1990-linux-p0-once
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'Omnividente/omp-desktop' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact parent, event and proof-only regular files
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_OS" = Linux && "$RUNNER_ARCH" = X64 && "$RUNNER_ENVIRONMENT" = github-hosted ]]
+          [[ "$GITHUB_ACTIONS" = true && "$GITHUB_REPOSITORY" = Omnividente/omp-desktop ]]
+          [[ "$GITHUB_EVENT_NAME" = push && "$GITHUB_REF" = refs/heads/dot/proof-live-controls-1990-linux-p0-once && "$GITHUB_RUN_ATTEMPT" = 1 ]]
+          [[ "$EUID" -gt 0 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,20}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          H=5bdd4955eb72f3e570b74d6391683de79da7a327
+          T=306a0726bce346f7e18ee17eb68662db7b6bd2b9
+          [[ "$(git rev-parse HEAD)" = "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" = "$H" ]]
+          [[ "$(git show -s --format=%T "$H")" = "$T" ]]
+          /usr/bin/python3 -I -S -c 'import json,os,sys; e=json.load(open(os.environ["GITHUB_EVENT_PATH"])); assert e["before"]==sys.argv[1] and e["after"]==os.environ["GITHUB_SHA"] and e["ref"]==os.environ["GITHUB_REF"] and all(e[k] is False for k in ("created","deleted","forced"))' "$H"
+          proof=.github/scripts/native-smoke/live-controls-1990-linux-p0
+          expected=$(printf 'A\t%s\n' "$proof/linux-isolation.mjs" "$proof/preflight.mjs" "$proof/supervisor.py" .github/workflows/native-live-controls-1990-linux-p0-once.yml | LC_ALL=C sort)
+          [[ "$(git diff --name-status --no-renames "$H" HEAD | LC_ALL=C sort)" = "$expected" ]]
+          [[ -z "$(git status --porcelain --untracked-files=no)" ]]
+          pin() {
+            local path="$1" blob="$2" digest="$3"
+            [[ -f "$path" && ! -L "$path" && "$(stat -c '%a' -- "$path")" = 644 ]]
+            [[ "$(git ls-tree HEAD -- "$path")" = "$(printf '100644 blob %s\t%s' "$blob" "$path")" ]]
+            [[ "$(git hash-object "$path")" = "$blob" ]]
+            printf '%s  %s\n' "$digest" "$path" | sha256sum --strict -c -
+          }
+          pin "$proof/linux-isolation.mjs" 2a17c95d847e9a85b5858537dad796bb29fc6652 96a29cfc071b9d8ac729e7a11b55e80b705f4abcfc4d971c4334aa507140651f
+          pin "$proof/preflight.mjs" 36afeace0d854898506e15ae741b2630ad828153 61a3f3746cbc925f92c61503791cdaa2ea0444a88ae97eb35a4113abb2e2a7f1
+          pin "$proof/supervisor.py" 22af01cf9fe5ccb870c90ecf43219c0176d6f735 f9f8119bba70a5cf86c3b2a6990c7541b6a22595e65e35b2ea18cf6d5a6f3272
+          # Workflow blob pinned independently by the coordinator. No circular self-hash.
+          workflow=.github/workflows/native-live-controls-1990-linux-p0-once.yml
+          [[ -f "$workflow" && ! -L "$workflow" && "$(stat -c '%a' -- "$workflow")" = 644 ]]
+          [[ "$(git ls-tree HEAD -- "$workflow")" =~ ^100644\ blob\ [0-9a-f]{40}[[:space:]] ]]
+      - name: Bounded isolated synthetic containment capability only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          proof="$PWD/.github/scripts/native-smoke/live-controls-1990-linux-p0"
+          root=""
+          prepared=0
+          closed_failure() {
+            printf '{"kind":"final","status":"failed","failure":{"stage":"%s","reason":"%s"},"run":"%s","sha":"%s","attempt":"%s","cleanup":{"status":"%s"}}\n' "$1" "$2" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$3"
+          }
+          closed_cleanup() {
+            printf '{"kind":"cleanup-watchdog","status":"failed","cleanup":{"stage":"%s","reason":"%s","status":"retained-unverified"},"run":"%s","sha":"%s","attempt":"%s"}\n' "$1" "$2" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT"
+          }
+          finish() {
+            status=$?
+            trap - EXIT
+            # Before token reservation only: remove our empty mktemp root.
+            # Afterwards only the receipt-gated renderer can remove anything.
+            if [[ -n "$root" && "$prepared" = 0 ]]; then
+              if ! rmdir -- "$root" 2>/dev/null; then
+                closed_cleanup runner-temp-cleanup other
+                status=1
+              fi
+            fi
+            exit "$status"
+          }
+          trap finish EXIT
+          prerequisites() {
+            [[ "$EUID" -gt 0 ]] || return 1
+            for p in /usr/bin/python3 /usr/bin/unshare /usr/bin/setpriv /usr/sbin/ip /usr/bin/sleep /usr/bin/timeout; do
+              [[ -x "$p" ]] || return 1
+            done
+            command -v node >/dev/null && command -v sudo >/dev/null
+          }
+          if ! prerequisites; then
+            closed_failure prerequisites other not-created
+            exit 1
+          fi
+          # Fresh working-tree pins rechecked immediately before prepare/sudo.
+          [[ -f "$proof/linux-isolation.mjs" && ! -L "$proof/linux-isolation.mjs" && "$(stat -c '%a' -- "$proof/linux-isolation.mjs")" = 644 ]]
+          [[ "$(git hash-object "$proof/linux-isolation.mjs")" = 2a17c95d847e9a85b5858537dad796bb29fc6652 ]]
+          printf '%s  %s\n' 96a29cfc071b9d8ac729e7a11b55e80b705f4abcfc4d971c4334aa507140651f "$proof/linux-isolation.mjs" | sha256sum --strict -c -
+          [[ -f "$proof/preflight.mjs" && ! -L "$proof/preflight.mjs" && "$(stat -c '%a' -- "$proof/preflight.mjs")" = 644 ]]
+          [[ "$(git hash-object "$proof/preflight.mjs")" = 36afeace0d854898506e15ae741b2630ad828153 ]]
+          printf '%s  %s\n' 61a3f3746cbc925f92c61503791cdaa2ea0444a88ae97eb35a4113abb2e2a7f1 "$proof/preflight.mjs" | sha256sum --strict -c -
+          [[ -f "$proof/supervisor.py" && ! -L "$proof/supervisor.py" && "$(stat -c '%a' -- "$proof/supervisor.py")" = 644 ]]
+          [[ "$(git hash-object "$proof/supervisor.py")" = 22af01cf9fe5ccb870c90ecf43219c0176d6f735 ]]
+          printf '%s  %s\n' f9f8119bba70a5cf86c3b2a6990c7541b6a22595e65e35b2ea18cf6d5a6f3272 "$proof/supervisor.py" | sha256sum --strict -c -
+          if ! node=$(readlink -f -- "$(command -v node)" 2>/dev/null); then
+            closed_failure prerequisites other not-created
+            exit 1
+          fi
+          if ! root=$(mktemp -d "$RUNNER_TEMP/omp651-p0-XXXXXXXX" 2>/dev/null); then
+            closed_failure runner-temp-create other not-created
+            exit 1
+          fi
+          if ! token=$(/usr/bin/timeout --signal=TERM --kill-after=1s 2s /usr/bin/python3 -I -S "$proof/supervisor.py" prepare "$root" 2>/dev/null); then
+            closed_failure canary-reservation other retained-unverified
+            exit 1
+          fi
+          [[ "$token" =~ ^[0-9]{1,20}(:[0-9]{1,20}){3}$ ]] || { closed_failure canary-reservation assertion retained-unverified; exit 1; }
+          prepared=1
+          # Privileged watchdog <=51s; prepare <=3s and renderer <=4s.
+          # No package install, build, network fetch, app launch, host firewall
+          # change, live profile/settings or cleanup of any unverified path.
+          code=0
+          output=$(/usr/bin/timeout --signal=TERM --kill-after=3s 48s sudo -n /usr/bin/python3 -I -S "$proof/supervisor.py" outer "$root" "$(id -u)" "$(id -g)" "$node" "$RUNNER_TEMP" "$token" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$RUNNER_ENVIRONMENT" "$GITHUB_ACTIONS" "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_RUN_ATTEMPT" "$RUNNER_OS" "$RUNNER_ARCH" 2>/dev/null) || code=$?
+          # Never echo unsanitized privileged output; renderer first preserves
+          # validated primary receipt, then cleans only after verified teardown.
+          render_code=0
+          printf '%s\n' "$output" | /usr/bin/timeout --signal=TERM --kill-after=1s 3s /usr/bin/python3 -I -S "$proof/supervisor.py" render "$code" "$root" "$token" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" 2>/dev/null || render_code=$?
+          if [[ "$render_code" = 124 || "$render_code" = 137 ]]; then
+            closed_cleanup renderer-command ETIMEDOUT
+          fi
+          exit "$render_code"
