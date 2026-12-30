@@ -12,6 +12,9 @@ export function importFailureMessage(item: ImportItemResult, language: Lang): st
   if (code === "session_import_invalid_codex_json") {
     return t(language, "importSessionInvalidCodexJson")
   }
+  if (code === "session_import_thread_identity") {
+    return `${t(language, "importSessionThreadIdentity")}\n${detail}`
+  }
   if (code !== "session_lease_active") return detail
   // Keep the original diagnostic: it can contain a target path absent from the result.
   return `${t(language, "importSessionInUse")}\n${detail}`
