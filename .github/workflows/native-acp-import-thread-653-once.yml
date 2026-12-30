@@ -1,0 +1,191 @@
+name: Native ACP import thread 653 (once)
+on:
+  push:
+    branches: [dot/proof-acp-import-thread-653-once]
+permissions:
+  contents: read
+concurrency:
+  group: native-acp-import-thread-653-once
+  cancel-in-progress: false
+
+jobs:
+  witness:
+    if: github.repository == 'Omnividente/omp-desktop' && github.ref == 'refs/heads/dot/proof-acp-import-thread-653-once' && github.event_name == 'push' && github.run_attempt == 1
+    name: Import (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 52
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      GTK_USE_PORTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exactly one reviewed witness overlay
+        id: admit
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process'
+          import {lstatSync,readFileSync} from 'node:fs'
+          import {createHash} from 'node:crypto'
+          const e=process.env, H='38e2cd7e415d5173c7cb33e25d80ad3dd343316c', T='89fc143c6ce811cd7893fcfec9bc6663f99a23c5'
+          const branch='refs/heads/dot/proof-acp-import-thread-653-once'
+          const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
+          const must=x=>{if(!x)throw new Error('one-shot-admission')}
+          const event=JSON.parse(readFileSync(e.GITHUB_EVENT_PATH,'utf8'))
+          must(e.GITHUB_ACTIONS==='true' && e.RUNNER_ENVIRONMENT==='github-hosted' && e.RUNNER_ARCH==='X64' &&
+            e.GITHUB_JOB==='witness' && ['Windows','Linux'].includes(e.RUNNER_OS) &&
+            e.GITHUB_REPOSITORY==='Omnividente/omp-desktop' && e.GITHUB_EVENT_NAME==='push' && e.GITHUB_RUN_ATTEMPT==='1' &&
+            e.GITHUB_REF===branch && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA) && /^[0-9]+$/.test(e.GITHUB_RUN_ID))
+          must(event.repository.full_name===e.GITHUB_REPOSITORY && event.ref===branch && event.before===H && event.after===e.GITHUB_SHA &&
+            event.created===false && event.deleted===false && event.forced===false)
+          must(git('rev-parse','HEAD')===e.GITHUB_SHA && git('rev-list','--parents','-n1','HEAD')===e.GITHUB_SHA+' '+H &&
+            git('rev-parse',H+'^{tree}')===T)
+          const changes=JSON.parse('[".github/scripts/native-smoke/import-thread-once/contract.mjs",".github/scripts/native-smoke/import-thread-once/contract.test.mjs",".github/scripts/native-smoke/import-thread-once/native-input.mjs",".github/scripts/native-smoke/import-thread-once/run.mjs",".github/scripts/native-smoke/import-thread-once/windows-input.ps1",".github/workflows/native-acp-import-thread-653-once.yml"]')
+          must(git('diff','--no-renames','--name-status',H,'HEAD')===changes.map(p=>'A\t'+p).join('\n'))
+          for(const p of changes)must(git('ls-tree','HEAD','--',p).startsWith('100644 blob ') && lstatSync(p).isFile() && !lstatSync(p).isSymbolicLink())
+          // The coordinator independently verifies the workflow blob; no recursive self-hash.
+          const pins={
+            ".github/scripts/native-smoke/import-thread-once/contract.mjs": ["92c7bfb772d5fcb5ac797ef4ea961010173cbb1f","aea57dc14842c185e47b1c86957ff6cdff76c182e25c3fb456d3c27ee7ead499"],
+            ".github/scripts/native-smoke/import-thread-once/windows-input.ps1": ["6ddca5c5d8292612f139d2a17e1afe651c6cfd2a","b609e03f4fc0aa527a46f3873686c6b154b9503c7d2940bf99245950b1865acc"],
+            ".github/scripts/native-smoke/import-thread-once/native-input.mjs": ["3c1d0cafadad61f80715c43c1b3de58438323af1","7ce43af6c3de726dc691cd88af20e44fa3798b7dfdb3182c98959548ba338974"],
+            ".github/scripts/native-smoke/import-thread-once/run.mjs": ["6e55e8cc3a7d179b511c2fea04cf4334ca4330c6","64dc85aa8e346966adf8063c4c94633243f86fb0f6668cf785913f246d24bb6f"],
+            ".github/scripts/native-smoke/import-thread-once/contract.test.mjs": ["b030f9be517745e69e83fbde976c6a93f8f7a3d1","2cf86fe9c67d1c3ba76f0a3b87549d682ccc1d4038324f1947f8a0b666a07d28"],
+            ".github/scripts/native-smoke/host.mjs": ["4ed08fa77998b8a3388eb29817e7854730f8f6da","683dbe031298ffe35d25463f718ad44c2afcea042b2efdff3f46961543a4b11f"],
+            ".github/scripts/native-smoke/receiver.rs": ["8245b527f9179c8c8df1e60daa4b7bbe140b41f8","57f95666eeb19a1fa19ab6b70d6a70bf9a16a7af1a2dc8a649423bb260821212"],
+          }
+          for(const [p,[blob,digest]] of Object.entries(pins)){
+            must(git('ls-tree','HEAD','--',p)==='100644 blob '+blob+'\t'+p && lstatSync(p).isFile() && !lstatSync(p).isSymbolicLink())
+            must(createHash('sha256').update(readFileSync(p)).digest('hex')===digest)
+          }
+          JS
+          git worktree add --detach product 38e2cd7e415d5173c7cb33e25d80ad3dd343316c
+          test "$(git -C product rev-parse HEAD^{tree})" = 89fc143c6ce811cd7893fcfec9bc6663f99a23c5
+          mkdir "$RUNNER_TEMP/native-import-evidence"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Check closed proof contract
+        timeout-minutes: 1
+        shell: bash
+        run: node --test .github/scripts/native-smoke/import-thread-once/contract.test.mjs
+      - name: Parse native Windows input script
+        if: runner.os == 'Windows'
+        timeout-minutes: 1
+        shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD '.github/scripts/native-smoke/import-thread-once/windows-input.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'native input script parse failed' }
+      - name: Install existing native smoke dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool x11-utils xclip imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked Desktop and existing offline receiver
+        timeout-minutes: 32
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          git diff --exit-code HEAD
+      - name: Actual isolated import modal
+        id: exercise
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Re-bind the reviewed source and the actual tracked product state
+          # after the build, immediately before opening any native surface.
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process'
+          import {lstatSync,readFileSync} from 'node:fs'
+          import {createHash} from 'node:crypto'
+          const e=process.env, H='38e2cd7e415d5173c7cb33e25d80ad3dd343316c', T='89fc143c6ce811cd7893fcfec9bc6663f99a23c5'
+          const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
+          const must=x=>{if(!x)throw new Error('pre-exercise-source')}
+          must(git('rev-parse','HEAD')===e.GITHUB_SHA && git('rev-list','--parents','-n1','HEAD')===e.GITHUB_SHA+' '+H &&
+            git('status','--porcelain','--untracked-files=no')==='' &&
+            git('-C','product','rev-parse','HEAD')===H && git('-C','product','rev-parse','HEAD^{tree}')===T &&
+            git('-C','product','status','--porcelain','--untracked-files=no')==='')
+          const pins={
+            ".github/scripts/native-smoke/import-thread-once/contract.mjs": ["92c7bfb772d5fcb5ac797ef4ea961010173cbb1f","aea57dc14842c185e47b1c86957ff6cdff76c182e25c3fb456d3c27ee7ead499"],
+            ".github/scripts/native-smoke/import-thread-once/windows-input.ps1": ["6ddca5c5d8292612f139d2a17e1afe651c6cfd2a","b609e03f4fc0aa527a46f3873686c6b154b9503c7d2940bf99245950b1865acc"],
+            ".github/scripts/native-smoke/import-thread-once/native-input.mjs": ["3c1d0cafadad61f80715c43c1b3de58438323af1","7ce43af6c3de726dc691cd88af20e44fa3798b7dfdb3182c98959548ba338974"],
+            ".github/scripts/native-smoke/import-thread-once/run.mjs": ["6e55e8cc3a7d179b511c2fea04cf4334ca4330c6","64dc85aa8e346966adf8063c4c94633243f86fb0f6668cf785913f246d24bb6f"],
+            ".github/scripts/native-smoke/import-thread-once/contract.test.mjs": ["b030f9be517745e69e83fbde976c6a93f8f7a3d1","2cf86fe9c67d1c3ba76f0a3b87549d682ccc1d4038324f1947f8a0b666a07d28"],
+            ".github/scripts/native-smoke/host.mjs": ["4ed08fa77998b8a3388eb29817e7854730f8f6da","683dbe031298ffe35d25463f718ad44c2afcea042b2efdff3f46961543a4b11f"],
+            ".github/scripts/native-smoke/receiver.rs": ["8245b527f9179c8c8df1e60daa4b7bbe140b41f8","57f95666eeb19a1fa19ab6b70d6a70bf9a16a7af1a2dc8a649423bb260821212"],
+          }
+          for(const [p,[blob,digest]] of Object.entries(pins)){
+            must(git('ls-tree','HEAD','--',p)==='100644 blob '+blob+'\t'+p && lstatSync(p).isFile() && !lstatSync(p).isSymbolicLink())
+            must(createHash('sha256').update(readFileSync(p)).digest('hex')===digest)
+          }
+          JS
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            node .github/scripts/native-smoke/import-thread-once/run.mjs
+          else
+            umask 077
+            xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+              openbox >/dev/null 2>&1 &
+              manager=$!
+              trap "kill $manager 2>/dev/null || true" EXIT
+              node .github/scripts/native-smoke/import-thread-once/run.mjs
+            '
+          fi
+      - name: Validate closed receipt (never collect profile or chooser data)
+        if: always() && steps.admit.outcome == 'success'
+        id: finalize
+        timeout-minutes: 1
+        shell: bash
+        env:
+          EXERCISE: ${{ steps.exercise.outcome }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { lstatSync,readFileSync,writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { safeReceipt,validSuccess,H,T } from './.github/scripts/native-smoke/import-thread-once/contract.mjs'
+          const e=process.env, dir=join(e.RUNNER_TEMP,'native-import-evidence'), f=join(dir,'result.json')
+          const fallback=code=>({schema:1,product:H,tree:T,witness:e.GITHUB_SHA,run:e.GITHUB_RUN_ID,
+            attempt:e.GITHUB_RUN_ATTEMPT,job:e.GITHUB_JOB,platform:e.RUNNER_OS,status:'failed',failure:code})
+          let r
+          try{
+            const m=lstatSync(f)
+            if(!m.isFile()||m.isSymbolicLink()||m.size>16384)throw new Error('invalid')
+            r=JSON.parse(readFileSync(f,'utf8'))
+            if(!safeReceipt(r,e))throw new Error('invalid')
+          }catch(err){r=fallback(err.code==='ENOENT'?'before-exercise-receipt':'result-invalid')}
+          const pass=e.EXERCISE==='success'&&validSuccess(r,e)
+          if(!pass&&r.status==='passed')r=fallback('exercise-incomplete')
+          writeFileSync(join(dir,'verified.json'),JSON.stringify(r),{flag:'wx',mode:0o600})
+          writeFileSync(e.GITHUB_OUTPUT,'ready=true\n',{flag:'a'})
+          if(!pass)process.exitCode=1
+          JS
+      - name: Retain closed receipt only
+        if: always() && steps.finalize.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-import-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-import-evidence/verified.json
+          retention-days: 7
+          if-no-files-found: error
