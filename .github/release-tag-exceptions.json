@@ -79,5 +79,11 @@
     "tag": "v0.11.17",
     "kind": "orphan-tag",
     "reason": "Publication run 52301127813 was cancelled before platform builds and publication after a native runtime identity regression was identified (fixed by #646). Retain the immutable signed tag 0888379aee33f8f078a63d0d080257d85ba8e074 at 1d087ee06fff070e2408fd0d8ee484e9244dd232 and unpublished draft 500915725; qualify v0.11.18 directly from Stable v0.11.16."
+  },
+  {
+    "tag": "v0.11.18",
+    "kind": "opt-in-prerelease",
+    "releaseId": 501268110,
+    "reason": "Keep the immutable v0.11.18 preview off Stable. Production acceptance runs 52363900862 and 52363906639 stopped before launching Desktop because the publication step-log redirect host was not admitted. Qualify v0.11.19 with the reviewed evidence-transport fix in #649 directly from Stable v0.11.16."
   }
 ]
