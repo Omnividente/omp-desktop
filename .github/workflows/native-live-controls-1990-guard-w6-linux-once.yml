@@ -1,0 +1,301 @@
+# Fresh Linux-only W6 proof, never merge. Exact unchanged R6 guard-only; no .9 model/reload admission.
+name: One-shot Linux stock OMP 19.9.0 pending-question guard W6
+on:
+  push:
+    branches: [dot/proof-live-controls-1990-guard-w6-linux-once]
+    paths: ['.github/workflows/native-live-controls-1990-guard-w6-linux-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-live-controls-1990-guard-w6-linux-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-live-controls-1990-guard-w6-linux-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '5bdd4955eb72f3e570b74d6391683de79da7a327' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 66
+    env:
+      SOURCE_SHA: '5bdd4955eb72f3e570b74d6391683de79da7a327'
+      SOURCE_TREE: '306a0726bce346f7e18ee17eb68662db7b6bd2b9'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product parent, event and witness-only files
+        id: admit
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" == github-hosted/X64/Linux && "$EUID" -gt 0 ]]
+          [[ "$GITHUB_ACTIONS" = true && "$GITHUB_REPOSITORY" = Omnividente/omp-desktop && "$GITHUB_EVENT_NAME" = push ]]
+          [[ "$GITHUB_REF" = refs/heads/dot/proof-live-controls-1990-guard-w6-linux-once && "$GITHUB_RUN_ATTEMPT" = 1 ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,20}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          /usr/bin/python3 -I -S -c 'import json,os,sys; e=json.load(open(os.environ["GITHUB_EVENT_PATH"])); assert e["before"]==sys.argv[1] and e["after"]==os.environ["GITHUB_SHA"] and e["ref"]==os.environ["GITHUB_REF"] and all(e[k] is False for k in ("created","deleted","forced"))' "$SOURCE_SHA"
+          expected="$(cat <<'EXPECTED_FILES' | LC_ALL=C sort
+          A	.github/scripts/native-smoke/live-controls-1990-guard/README.md
+          A	.github/scripts/native-smoke/live-controls-1990-guard/contract.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/host.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py
+          A	.github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py
+          A	.github/scripts/native-smoke/live-controls-1990-guard/marker.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/observer.ts
+          A	.github/scripts/native-smoke/live-controls-1990-guard/provider.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json
+          A	.github/scripts/native-smoke/live-controls-1990-guard/run.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/validate.mjs
+          A	.github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs
+          A	.github/workflows/native-live-controls-1990-guard-w6-linux-once.yml
+          EXPECTED_FILES
+          )"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD | LC_ALL=C sort)" = "$expected"
+          while IFS=$'\t' read -r status path; do
+            [[ "$status" == A && -f "$path" && ! -L "$path" && "$(stat -c '%a' -- "$path")" = 644 && "$(git ls-tree HEAD -- "$path" | cut -d' ' -f1)" == 100644 ]]
+          done <<< "$expected"
+          pin() {
+            local path="$1" blob="$2" digest="$3"
+            [[ -f "$path" && ! -L "$path" && "$(stat -c '%a' -- "$path")" = 644 ]]
+            [[ "$(git ls-tree HEAD -- "$path")" = "$(printf '100644 blob %s\t%s' "$blob" "$path")" ]]
+            [[ "$(git hash-object "$path")" = "$blob" ]]
+            printf '%s  %s\n' "$digest" "$path" | sha256sum --strict -c -
+          }
+          pin .github/scripts/native-smoke/live-controls-1990-guard/contract.mjs a49923db77b62c68bb8ead74c651ad6557c4d2d8 9592d2f27309d8971509816305a78a94f68356bfdc5195c0d588e8c14e62a866
+          pin .github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs 806fb23188f448a71763fb248eee73853a221a85 5e3456c6d8a946ab5d858b6a9b638f97267b3cbb5a22e1797bbd46a48c0c515e
+          pin .github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs 329743b8e25b68bdfeaa9440a46038524a62999f 397389fa931eb3f3515c6d38b81d31ead1e2c407a76036c5ef11f1e008f01dad
+          pin .github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs 0714f002e0d6d784102c18f82826a8f4f5bdbdca b3dd6eada84bb685750f5708b965a18476e30e7a2d0a92596e03f7d6f54f6294
+          pin .github/scripts/native-smoke/live-controls-1990-guard/host.mjs cbc7ed6e52cf5c83d692e08a03f8a3d1fab772cb 30464967c5413362f45a35c6306e72c78023628f8309e348b6861ee2623ef9c0
+          pin .github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs 27d298d1d28e100b3ddfbbfb17e4417c45989ea5 08dbdde3b1bfd703915c6c0bf760477e14615e89f8b2a060b9c107134dbb03a9
+          pin .github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs 958ac2243e5c9cc62590258b3322ef312c891528 a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20
+          pin .github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs a50ade666d815e8cae573ea7d8e09e719f712f8b a276d46a239830c5b54a26de90e8c5c27d55148fffcfc9dd33b9e571b5fa7580
+          pin .github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs d7b48d2ec9b6c48491a8be533bbbb2457d6d2d70 3a02e46f6d82e3b955d537e127ed237424d4ee3f1bd24a5c8a766a8381fcbd4f
+          pin .github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs 2a17c95d847e9a85b5858537dad796bb29fc6652 96a29cfc071b9d8ac729e7a11b55e80b705f4abcfc4d971c4334aa507140651f
+          pin .github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs 7f49918d0de1fa6b877b9fc0fba0680e16704158 8462454667a728f0818a626cc39db4edce3e04846382cc3bceaf700c664651c4
+          pin .github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs a07a4b3311f063b5679f4ca161badf258ac2d5b7 6c82bd7475fc6edad9719e87a9ddb1c5e7d011703433a9fdf60954ef7f231b44
+          pin .github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh cf0ed76ea16a3775de129d542cca21442f758cf1 d576200cc39bfce49008f9a7730423911ad10c75aa379f1b37ed892b698870c1
+          pin .github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py c534d84a5296c5229fd3046dd7e5f9921238d52a 0246cafb3f50b0f31d79c145d96760a103ada0812980453f5d729512c534a8da
+          pin .github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py 9cfa4a6bd17f3d5b9eab6eb9617ba8457c623014 1b47e4c97f9ab7e5c599933b8383329678c776cebe77779ff8d8b431d7be9ff1
+          pin .github/scripts/native-smoke/live-controls-1990-guard/marker.mjs 9d0b853f916847f8c463c4eefc22d844d5e08f6a 8bfa23ae01977ee6dbc54e7eb78aebe54ccaaa58ae5556c6d6fe221b117ec889
+          pin .github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs da9f20f34e6e78518970f79bc50f549db793a7d9 1c47b80ebf63eed729ac651350e7cf2f295b0435f5720b1c69104cb22b12787f
+          pin .github/scripts/native-smoke/live-controls-1990-guard/observer.ts db86dfb4d8abb958cc0f90f545a24bdcaac46a51 b63c2131678109adc50233ca4bb76fc313cee282f3162e65771d74999e2b785f
+          pin .github/scripts/native-smoke/live-controls-1990-guard/provider.mjs d2445c98d3e4274a63485112af1eb12214a5455f 6e7fcfb96a1eb679d036cd08e689de4dcf82464d624b6614c903f989507f2627
+          pin .github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs 53865172d8f38d58ad52dc26de7a3a648ec92a4f 762b808d961f49e0addb1f43867f04aacdf1433ac80408d06a9a4251595cc82c
+          pin .github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json 4ccfd97d6faf2bb5c12f11c686c53556bd4c06dd 191970098545fcb948a8a51b9809dcb7cb2ea81c619c509238abb8242dfb234d
+          pin .github/scripts/native-smoke/live-controls-1990-guard/README.md e4fbf6461b357771b8477d1829b09e4adb7c26ff 1446ce9745a92c75502ee1e763e2b8d6c9da9786177a8209c2939af3c3f6bcf9
+          pin .github/scripts/native-smoke/live-controls-1990-guard/run.mjs 372b8670c12ec35ffc79c848e6c5d33c51e907da a77483abb79e64a22276b77980ee2c479cefc2bac654db035b233f2d31b4f8da
+          pin .github/scripts/native-smoke/live-controls-1990-guard/validate.mjs 2565cd7347fa17641e29d1b6a218489a5b6f231b 180c87c17adb2b999961a4be560e76a710e48566eaa1f8d4a4803b6e4dfc4f90
+          pin .github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs 0100497c1bf29a6796eec9bcfe6fff30b586ebf9 2b3f1b41db954eb4183617f3b2390f9632230f2cf7cf8435cab0b59bbe1486da
+          # Exact workflow blob is independently pinned by coordinator; no self-hash.
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+          printf '%s  %s\n' 1b5e13c4245d02ae9516c21bdecda18c922604ee3021016b36c3ec1ddbfae998 product/src-tauri/resources/session-effort-core.mjs | sha256sum --strict -c -
+          printf '%s  %s\n' c2dbbb74f610021a2142ca60fe725dce999daf55508a45706484f87115cfd4d0 product/src-tauri/resources/session-effort.ts | sha256sum --strict -c -
+          umask 077
+          owned=$(mktemp -d "$RUNNER_TEMP/w6-owned-XXXXXXXX")
+          mkdir "$owned/host-home" "$owned/host-tmp" "$owned/native-evidence" "$owned/omp-stock-19.9.0"
+          printf 'W6_ROOT=%s\n' "$owned" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Bounded proof fixture preflight
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          proof=.github/scripts/native-smoke/live-controls-1990-guard
+          for script in "$proof"/*.mjs; do node --check "$script"; done
+          node --input-type=module --check < "$proof/observer.ts"
+          bash -n "$proof/linux-run.sh"
+          /usr/bin/python3 -I -S -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$proof/linux-supervisor.py"
+          /usr/bin/python3 -B "$proof/linux-supervisor.test.py"
+          node --test "$proof"/*.test.mjs
+      - name: Install same Linux native dependencies as W3, with matched WebKitGTK driver
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool xclip imagemagick dbus-x11 openbox fonts-noto-cjk iproute2 util-linux
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Fetch digest-pinned official standalone OMP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          umask 077
+          dest="$W6_ROOT/omp-stock-19.9.0/omp"
+          test ! -e "$dest" && test ! -L "$dest"
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 150 "https://github.com/can1357/oh-my-pi/releases/download/v19.9.0/omp-linux-x64" -o "$dest"
+          printf '%s  %s\n' 567e8faef49761125e8ac6e0e6c02b299c2ca38d9d696f151d130da4d577d142 "$dest" | sha256sum --strict -c -
+          test "$(wc -c < "$dest" | tr -d '[:space:]')" = 393497104
+          chmod 0700 "$dest"
+          # Official release 503110887; Linux asset 967856133.
+      - name: Exercise actual Desktop and stock guard inside the P0 isolation boundary
+        id: exercise
+        shell: bash
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          umask 077
+          proof="$PWD/.github/scripts/native-smoke/live-controls-1990-guard"
+          # Recheck all proof blobs/mode/bytes after build, before root supervisor.
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/contract.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/contract.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/contract.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/contract.mjs")" = a49923db77b62c68bb8ead74c651ad6557c4d2d8 ]]
+          printf '%s  %s\n' 9592d2f27309d8971509816305a78a94f68356bfdc5195c0d588e8c14e62a866 ".github/scripts/native-smoke/live-controls-1990-guard/contract.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs")" = 806fb23188f448a71763fb248eee73853a221a85 ]]
+          printf '%s  %s\n' 5e3456c6d8a946ab5d858b6a9b638f97267b3cbb5a22e1797bbd46a48c0c515e ".github/scripts/native-smoke/live-controls-1990-guard/daemon-cleanup.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs")" = 329743b8e25b68bdfeaa9440a46038524a62999f ]]
+          printf '%s  %s\n' 397389fa931eb3f3515c6d38b81d31ead1e2c407a76036c5ef11f1e008f01dad ".github/scripts/native-smoke/live-controls-1990-guard/firewall.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs")" = 0714f002e0d6d784102c18f82826a8f4f5bdbdca ]]
+          printf '%s  %s\n' b3dd6eada84bb685750f5708b965a18476e30e7a2d0a92596e03f7d6f54f6294 ".github/scripts/native-smoke/live-controls-1990-guard/firewall.test.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/host.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/host.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/host.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/host.mjs")" = cbc7ed6e52cf5c83d692e08a03f8a3d1fab772cb ]]
+          printf '%s  %s\n' 30464967c5413362f45a35c6306e72c78023628f8309e348b6861ee2623ef9c0 ".github/scripts/native-smoke/live-controls-1990-guard/host.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs")" = 27d298d1d28e100b3ddfbbfb17e4417c45989ea5 ]]
+          printf '%s  %s\n' 08dbdde3b1bfd703915c6c0bf760477e14615e89f8b2a060b9c107134dbb03a9 ".github/scripts/native-smoke/live-controls-1990-guard/journal-receipt.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs")" = 958ac2243e5c9cc62590258b3322ef312c891528 ]]
+          printf '%s  %s\n' a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20 ".github/scripts/native-smoke/live-controls-1990-guard/known-folder-probe.cs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs")" = a50ade666d815e8cae573ea7d8e09e719f712f8b ]]
+          printf '%s  %s\n' a276d46a239830c5b54a26de90e8c5c27d55148fffcfc9dd33b9e571b5fa7580 ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs")" = d7b48d2ec9b6c48491a8be533bbbb2457d6d2d70 ]]
+          printf '%s  %s\n' 3a02e46f6d82e3b955d537e127ed237424d4ee3f1bd24a5c8a766a8381fcbd4f ".github/scripts/native-smoke/live-controls-1990-guard/lifecycle.test.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs")" = 2a17c95d847e9a85b5858537dad796bb29fc6652 ]]
+          printf '%s  %s\n' 96a29cfc071b9d8ac729e7a11b55e80b705f4abcfc4d971c4334aa507140651f ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs")" = 7f49918d0de1fa6b877b9fc0fba0680e16704158 ]]
+          printf '%s  %s\n' 8462454667a728f0818a626cc39db4edce3e04846382cc3bceaf700c664651c4 ".github/scripts/native-smoke/live-controls-1990-guard/linux-isolation.test.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs")" = a07a4b3311f063b5679f4ca161badf258ac2d5b7 ]]
+          printf '%s  %s\n' 6c82bd7475fc6edad9719e87a9ddb1c5e7d011703433a9fdf60954ef7f231b44 ".github/scripts/native-smoke/live-controls-1990-guard/linux-pointer.test.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh")" = cf0ed76ea16a3775de129d542cca21442f758cf1 ]]
+          printf '%s  %s\n' d576200cc39bfce49008f9a7730423911ad10c75aa379f1b37ed892b698870c1 ".github/scripts/native-smoke/live-controls-1990-guard/linux-run.sh" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py")" = c534d84a5296c5229fd3046dd7e5f9921238d52a ]]
+          printf '%s  %s\n' 0246cafb3f50b0f31d79c145d96760a103ada0812980453f5d729512c534a8da ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.py" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py")" = 9cfa4a6bd17f3d5b9eab6eb9617ba8457c623014 ]]
+          printf '%s  %s\n' 1b47e4c97f9ab7e5c599933b8383329678c776cebe77779ff8d8b431d7be9ff1 ".github/scripts/native-smoke/live-controls-1990-guard/linux-supervisor.test.py" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/marker.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/marker.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/marker.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/marker.mjs")" = 9d0b853f916847f8c463c4eefc22d844d5e08f6a ]]
+          printf '%s  %s\n' 8bfa23ae01977ee6dbc54e7eb78aebe54ccaaa58ae5556c6d6fe221b117ec889 ".github/scripts/native-smoke/live-controls-1990-guard/marker.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs")" = da9f20f34e6e78518970f79bc50f549db793a7d9 ]]
+          printf '%s  %s\n' 1c47b80ebf63eed729ac651350e7cf2f295b0435f5720b1c69104cb22b12787f ".github/scripts/native-smoke/live-controls-1990-guard/observer-input.test.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/observer.ts" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/observer.ts" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/observer.ts")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/observer.ts")" = db86dfb4d8abb958cc0f90f545a24bdcaac46a51 ]]
+          printf '%s  %s\n' b63c2131678109adc50233ca4bb76fc313cee282f3162e65771d74999e2b785f ".github/scripts/native-smoke/live-controls-1990-guard/observer.ts" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/provider.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/provider.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/provider.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/provider.mjs")" = d2445c98d3e4274a63485112af1eb12214a5455f ]]
+          printf '%s  %s\n' 6e7fcfb96a1eb679d036cd08e689de4dcf82464d624b6614c903f989507f2627 ".github/scripts/native-smoke/live-controls-1990-guard/provider.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs")" = 53865172d8f38d58ad52dc26de7a3a648ec92a4f ]]
+          printf '%s  %s\n' 762b808d961f49e0addb1f43867f04aacdf1433ac80408d06a9a4251595cc82c ".github/scripts/native-smoke/live-controls-1990-guard/provider.test.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json")" = 4ccfd97d6faf2bb5c12f11c686c53556bd4c06dd ]]
+          printf '%s  %s\n' 191970098545fcb948a8a51b9809dcb7cb2ea81c619c509238abb8242dfb234d ".github/scripts/native-smoke/live-controls-1990-guard/questions-stock.json" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/README.md" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/README.md" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/README.md")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/README.md")" = e4fbf6461b357771b8477d1829b09e4adb7c26ff ]]
+          printf '%s  %s\n' 1446ce9745a92c75502ee1e763e2b8d6c9da9786177a8209c2939af3c3f6bcf9 ".github/scripts/native-smoke/live-controls-1990-guard/README.md" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/run.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/run.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/run.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/run.mjs")" = 372b8670c12ec35ffc79c848e6c5d33c51e907da ]]
+          printf '%s  %s\n' a77483abb79e64a22276b77980ee2c479cefc2bac654db035b233f2d31b4f8da ".github/scripts/native-smoke/live-controls-1990-guard/run.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/validate.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/validate.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/validate.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/validate.mjs")" = 2565cd7347fa17641e29d1b6a218489a5b6f231b ]]
+          printf '%s  %s\n' 180c87c17adb2b999961a4be560e76a710e48566eaa1f8d4a4803b6e4dfc4f90 ".github/scripts/native-smoke/live-controls-1990-guard/validate.mjs" | sha256sum --strict -c -
+          [[ -f ".github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs" && ! -L ".github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs" && "$(stat -c '%a' -- ".github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs")" = 644 && "$(git hash-object ".github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs")" = 0100497c1bf29a6796eec9bcfe6fff30b586ebf9 ]]
+          printf '%s  %s\n' 2b3f1b41db954eb4183617f3b2390f9632230f2cf7cf8435cab0b59bbe1486da ".github/scripts/native-smoke/live-controls-1990-guard/validate.test.mjs" | sha256sum --strict -c -
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+          node_bin=$(readlink -f -- "$(command -v node)")
+          code=0
+          output=$(/usr/bin/timeout --signal=TERM --kill-after=5s 840s sudo -n /usr/bin/python3 -I -S "$proof/linux-supervisor.py" outer "$W6_ROOT" "$(id -u)" "$(id -g)" "$node_bin" "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "$RUNNER_ENVIRONMENT" "$GITHUB_ACTIONS" "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_RUN_ATTEMPT" "$RUNNER_OS" "$RUNNER_ARCH" 2>/dev/null) || code=$?
+          validation=0
+          [[ ! -e "$W6_ROOT/native-evidence/containment.json" && ! -L "$W6_ROOT/native-evidence/containment.json" ]]
+          (set -o noclobber; printf '%s\n' "$output" | /usr/bin/timeout --signal=TERM --kill-after=2s 10s /usr/bin/python3 -I -S "$proof/linux-supervisor.py" render "$code" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" > "$W6_ROOT/native-evidence/containment.json") || validation=$?
+          native=1
+          if [[ "$code" = 0 && "$validation" = 0 ]]; then
+            native=0
+            RUNNER_TEMP="$W6_ROOT" node "$proof/validate.mjs" || native=$?
+          fi
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+          test "$code" = 0
+          test "$validation" = 0
+          test "$native" = 0
+      - name: Retain only two bounded structured synthetic receipts, including closed failure
+        if: always()
+        id: retain
+        shell: bash
+        env:
+          ADMIT: ${{ steps.admit.outcome }}
+          EXERCISE: ${{ steps.exercise.outcome }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { appendFileSync, lstatSync, mkdirSync, writeFileSync,realpathSync,openSync,fstatSync,readSync,closeSync,constants } from 'node:fs'
+          import { join,dirname,basename } from 'node:path'
+          const e=process.env,outer=realpathSync(e.RUNNER_TEMP),dst=join(outer,'w6-receipts')
+          mkdirSync(dst,{mode:0o700})
+          function ownedDir(path){const s=lstatSync(path);return s.isDirectory()&&!s.isSymbolicLink()&&s.uid===process.getuid()&&(s.mode&0o077)===0&&realpathSync(path)===path}
+          function read(path,max){const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);try{const s=fstatSync(fd);assert(s.isFile()&&s.uid===process.getuid()&&s.nlink===1&&(s.mode&0o077)===0&&s.size<=max);const buffer=Buffer.alloc(s.size+1);let used=0;while(used<buffer.length){const n=readSync(fd,buffer,used,buffer.length-used,used);if(!n)break;used+=n}const after=fstatSync(fd);assert(used===s.size&&after.dev===s.dev&&after.ino===s.ino&&after.size===s.size&&after.mtimeMs===s.mtimeMs&&realpathSync(path)===path);const b=buffer.subarray(0,used);return [b,JSON.parse(b.toString('utf8'))]}finally{closeSync(fd)}}
+          const ident={source:e.SOURCE_SHA,tree:e.SOURCE_TREE,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT}
+          const same=r=>r&&Object.entries(ident).every(([k,v])=>r[k]===v)
+          let c={...ident,sha:e.GITHUB_SHA,status:'failed',failure:{stage:'outer-command',reason:'other'},inner:null,cgroup:null,cgroupCleanupFailure:null}
+          let n={...ident,witness:e.GITHUB_SHA,os:'Linux',case:'guard-1990',status:'failed',failure:'before-receipt',admission:e.ADMIT,exercise:e.EXERCISE}
+          let cb=Buffer.from(JSON.stringify(c)),nb=Buffer.from(JSON.stringify(n))
+          try{
+            const root=e.W6_ROOT;assert(root&&dirname(root)===outer&&/^w6-owned-[A-Za-z0-9]{8}$/.test(basename(root))&&ownedDir(root))
+            const src=join(root,'native-evidence');assert(ownedDir(src))
+            const [b,r]=read(join(src,'containment.json'),8192)
+            assert(same(r)&&r.sha===e.GITHUB_SHA&&['passed','failed'].includes(r.status))
+            cb=b;c=r
+            // No readback of native fixture observations if the outer teardown is unverified.
+            if(c.cgroup?.finalEmpty===true&&c.cgroup.removed===true&&c.cgroupCleanupFailure===null){
+              const [bytes,r]=read(join(src,'yield-guard.json'),128*1024)
+              assert(same(r)&&r.witness===e.GITHUB_SHA&&r.case==='guard-1990'&&r.os==='Linux'&&['passed','failed'].includes(r.status));nb=bytes;n=r
+            }
+          }catch{}
+          writeFileSync(join(dst,'containment.json'),cb,{flag:'wx',mode:0o600})
+          writeFileSync(join(dst,'yield-guard.json'),nb,{flag:'wx',mode:0o600})
+          appendFileSync(e.GITHUB_OUTPUT,'ready=true\n')
+          if(e.ADMIT!=='success'||e.EXERCISE!=='success'||c.status!=='passed'||n.status!=='passed')process.exitCode=1
+          JS
+      - name: Upload two structured synthetic receipts only
+        if: ${{ always() && steps.retain.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: live-controls-1990-guard-w6-linux-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/w6-receipts/containment.json
+            ${{ runner.temp }}/w6-receipts/yield-guard.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
