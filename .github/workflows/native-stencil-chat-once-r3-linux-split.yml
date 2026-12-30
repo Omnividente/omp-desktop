@@ -1,0 +1,141 @@
+# One-shot synthetic Stencil Settings witness only. Never merge. Exact #652 R3 app.
+name: One-shot Stencil chat native missing Linux split R3
+on:
+  push:
+    branches: [dot/proof-stencil-chat-native-once-r3-linux-split]
+    paths: ['.github/workflows/native-stencil-chat-once-r3-linux-split.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-stencil-chat-once-r3-linux-split
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-stencil-chat-native-once-r3-linux-split' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == 'e04858c9f15d9145988d754d6c4716fb8902b134' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SOURCE_SHA: 'e04858c9f15d9145988d754d6c4716fb8902b134'
+      SOURCE_TREE: '81e02c0e0a6b1b172cc72798d3b12e3ceb97743c'
+      MATRIX_OS: ${{ matrix.os }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Admit exact product and witness-only files
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          case "$MATRIX_OS/$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" in
+            ubuntu-24.04/github-hosted/X64/Linux) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-stencil-chat-native-once-r3-linux-split/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/stencil-usage/README.md' $'A\t.github/scripts/native-smoke/stencil-usage/binding.json' $'A\t.github/scripts/native-smoke/stencil-usage/fixture.rs' $'A\t.github/scripts/native-smoke/stencil-usage/fixtures.mjs' $'A\t.github/scripts/native-smoke/stencil-usage/fixtures.test.mjs' $'A\t.github/scripts/native-smoke/stencil-usage/host.mjs' $'A\t.github/scripts/native-smoke/stencil-usage/run.mjs' $'A\t.github/scripts/native-smoke/stencil-usage/validate.mjs' $'A\t.github/workflows/native-stencil-chat-once-r3-linux-split.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          3fbb42b87296e86b4be9dae585c25f84efb4c680f403fff4dec1dbffed14eea6  .github/scripts/native-smoke/stencil-usage/README.md
+          855ddbadac540378a956590211c956e5f72c8bf9d9967aa64307dfeb763d4381  .github/scripts/native-smoke/stencil-usage/binding.json
+          54cc283f9f5b9ca6c49f5ede9052c8978fe191f0860240b808757eff261ea19d  .github/scripts/native-smoke/stencil-usage/fixture.rs
+          30a0f4f21187133f1786c351ff6c292c021fabb5b24ed287de3a0a3e343ea819  .github/scripts/native-smoke/stencil-usage/fixtures.mjs
+          f91f7f8f7115a4e0c4de7069b61220a88f0e1f176881307a9107ab690bc60603  .github/scripts/native-smoke/stencil-usage/fixtures.test.mjs
+          b1dd4a4e40e33ab1a4a6f229922a35213b875f7ab3ee41f43c49e7b98ff23664  .github/scripts/native-smoke/stencil-usage/host.mjs
+          30bf75667e43371f4ffffafc35777255d8ae70d43fa8b649a7cb407642716741  .github/scripts/native-smoke/stencil-usage/run.mjs
+          e4143a67934e0a46a09d1da5d6356df39f85ff45d83c849a7f5db02d86d65d0a  .github/scripts/native-smoke/stencil-usage/validate.mjs
+          EXPECTED_SHA256
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Bounded proof fixture and event guard preflight
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/stencil-usage/*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/stencil-usage/fixtures.test.mjs
+      - name: Compile exact synthetic CLI and verify startup command and process scope
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          test "$RUNNER_OS" = Linux
+          fixture="$RUNNER_TEMP/credit-fixture"
+          test ! -e "$fixture"
+          rustc +stable --edition 2021 .github/scripts/native-smoke/stencil-usage/fixture.rs -o "$fixture"
+          CREDIT_COMPILED_PREFLIGHT=1 node --test --test-name-pattern='compiled synthetic CLI and hosted process preflight' .github/scripts/native-smoke/stencil-usage/fixtures.test.mjs
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 34
+        run: |
+          set -euo pipefail
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Exercise actual Desktop with missing Linux split case only
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Linux
+          umask 077
+          xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/stencil-usage/run.mjs
+          '
+      - name: Verify actual receipt, two app PNGs and immutable exact product
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          node .github/scripts/native-smoke/stencil-usage/validate.mjs
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=no)"
+      - name: Retain only fixed structured result and reviewed app PNGs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stencil-chat-native-r3-linux-split-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/stencil-native-evidence/result.json
+            ${{ runner.temp }}/stencil-native-evidence/split-account.png
+            ${{ runner.temp }}/stencil-native-evidence/split-picker.png
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 1
