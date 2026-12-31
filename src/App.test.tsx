@@ -6396,6 +6396,532 @@ describe("App lifecycle serialization", () => {
     expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
+  it("returns to the exact project message-search batch without replaying prior candidates", async () => {
+    const fixture = workspacePayload("Fixture", "Other", "Hidden")
+    const [current, other, hidden] = fixture.workspaces
+    const rawQuery = "  checksum  "
+    const query = rawQuery.trim()
+    const date = "2026-03-08"
+    const noon = new Date(2026, 2, 8, 12).getTime()
+    const summary = (index: number, project: typeof current, updatedAt: number) => ({
+      ...fixture.sessions[0],
+      id: "history-" + index,
+      title: index === 11 || index === 20 ? "Same title" : "History " + index,
+      filePath: "/synthetic/history-" + index + ".jsonl",
+      cwd: project.path,
+      projectKey: project.key,
+      createdAt: new Date(Date.UTC(2026, 2, 8, 0, index)).toISOString(),
+      updatedAt,
+    })
+    const sessions = Array.from({ length: 45 }, (_, index) =>
+      summary(index, index % 2 === 0 ? current : other, noon + index * 1000),
+    )
+    const hitFixtures = [11, 20, 4].map((index) => ({
+      session: sessions[index],
+      text: "checksum result " + index,
+      anchor: {
+        byteOffset: String(100 + index * 16),
+        rowSha256: index.toString(16).padStart(64, "0"),
+      },
+    }))
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...fixture,
+      workspaces: [current, other],
+      sessions: [
+        ...sessions,
+        summary(98, current, new Date(2026, 2, 9).getTime()),
+        summary(99, hidden, noon + 99000),
+      ],
+      settings: { ...fixture.settings, language: "en" },
+    })
+    vi.mocked(api.searchProjectDialogue)
+      .mockReset()
+      .mockImplementation(async (_project, targets) => {
+        const skipped = Number(targets.some(({ sessionId }) => sessionId === sessions[22].id))
+        return {
+          hits: targets.flatMap(({ path }) => {
+            const hit = hitFixtures.find(({ session }) => session.filePath === path)
+            return hit
+              ? [{ path, role: "assistant" as const, excerpt: hit.text, anchor: hit.anchor }]
+              : []
+          }),
+          scannedSessions: targets.length - skipped,
+          partialSessions: Number(targets.some(({ sessionId }) => sessionId === sessions[20].id)),
+          skippedSessions: skipped,
+        }
+      })
+    const readArgs = (hit: (typeof hitFixtures)[number]) => ({
+      path: hit.session.filePath,
+      dialogueAnchor: hit.anchor,
+      projectDialogueScope: {
+        workspacePath: hit.session.cwd,
+        sessionId: hit.session.id,
+        cwd: hit.session.cwd,
+        createdAt: hit.session.createdAt,
+      },
+    })
+    invokeMock.mockImplementation(async (command: string, args: unknown) => {
+      if (command !== "read_session_transcript") return undefined
+      const hit = hitFixtures.find(
+        ({ session }) => session.filePath === (args as { path: string }).path,
+      )
+      expect(hit, "read only one of the exact searched histories").toBeDefined()
+      expect(args).toEqual(readArgs(hit!))
+      return {
+        session: hit!.session,
+        entries: [
+          {
+            id: "fixture-entry",
+            timestamp: "",
+            role: "assistant",
+            text: hit!.text,
+            dialogueText: hit!.text,
+            category: "dialogue",
+          },
+        ],
+        updatedAt: hit!.session.updatedAt,
+        truncated: false,
+        malformedRecords: 0,
+        incompleteLastRecord: false,
+        matchedEntryIndex: 0,
+      } as SessionTranscript
+    })
+    const fieldValue = (field: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+      field.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    const searchCalls = () => vi.mocked(api.searchProjectDialogue).mock.calls
+    const readCalls = () =>
+      invokeMock.mock.calls
+        .filter(([command]) => command === "read_session_transcript")
+        .map(([, args]) => args)
+    const batch = (high: number, low: number) =>
+      [current, other].map((project) => [
+        project.path,
+        Array.from({ length: high - low + 1 }, (_, index) => sessions[high - index])
+          .filter((session) => session.projectKey === project.key)
+          .map(({ filePath: path, id: sessionId }) => ({ path, sessionId })),
+        query,
+      ])
+    const more = (count: number) => {
+      const button = [
+        ...container.querySelectorAll<HTMLButtonElement>(".project-dialogue button"),
+      ].find((candidate) => candidate.textContent === `Search more (${count})`)
+      expect(button, `Search more only the next ${count} histories`).toBeDefined()
+      return button!
+    }
+    const hitButton = (hit: (typeof hitFixtures)[number]) => {
+      const button = [
+        ...container.querySelectorAll<HTMLButtonElement>(".project-dialogue-hit"),
+      ].find((candidate) => candidate.textContent?.includes(hit.text))
+      expect(button, hit.text).toBeDefined()
+      return button!
+    }
+    const state = () => ({
+      query: element<HTMLInputElement>(".project-dialogue input[type=search]").value,
+      date: element<HTMLInputElement>(".project-dialogue input[type=date]").value,
+      scope: element<HTMLSelectElement>(".project-dialogue select").value,
+      results: element(".project-dialogue-results").textContent,
+    })
+    const counts = () => ({
+      search: searchCalls().length,
+      read: readCalls().length,
+      ipc: invokeMock.mock.calls.length,
+      settings: vi.mocked(api.saveSettingsBundle).mock.calls.length,
+      selection: vi.mocked(api.saveWorkspaceSelection).mock.calls.length,
+      launch: vi.mocked(api.startTerminal).mock.calls.length,
+    })
+    const [first, second, last] = hitFixtures
+    const read = async (hit: typeof first) => {
+      const button = hitButton(hit)
+      button.focus()
+      await act(async () => button.click())
+      expect(container.querySelector(".project-dialogue")).toBeNull()
+      expect(element(".transcript-panel").textContent).toContain(hit.text)
+      expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe(query)
+      expect(element(".topbar-context").textContent).toContain(current.name)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    }
+    const back = async (hit: typeof first, previous: ReturnType<typeof state>) => {
+      const before = counts()
+      const button = [
+        ...element(".transcript-panel").querySelectorAll<HTMLButtonElement>("button"),
+      ].find((candidate) => candidate.textContent?.trim() === "Back to search results")
+      expect(
+        button,
+        "a successfully opened project message-search hit must offer Back to search results",
+      ).toBeDefined()
+      await act(async () => button!.click())
+      expect(container.querySelector(".transcript-panel")).toBeNull()
+      expect(container.querySelectorAll('[aria-modal="true"]')).toHaveLength(1)
+      expect(state()).toEqual(previous)
+      expect(document.activeElement).toBe(hitButton(hit))
+      expect(element(".topbar-context").textContent).toContain(current.name)
+      expect(counts()).toEqual(before)
+    }
+    await act(async () => root.render(<App />))
+    await act(async () => element(".project-dialogue-trigger").click())
+    await act(async () => {
+      const scope = element<HTMLSelectElement>(".project-dialogue select")
+      scope.value = "__all-visible-projects__"
+      scope.dispatchEvent(new Event("change", { bubbles: true }))
+      fieldValue(element<HTMLInputElement>(".project-dialogue input[type=search]"), rawQuery)
+      fieldValue(element<HTMLInputElement>(".project-dialogue input[type=date]"), date)
+    })
+    expect(searchCalls()).toHaveLength(0)
+    await act(async () => element(".project-dialogue button[type=submit]").click())
+    expect(searchCalls()).toEqual(batch(44, 25))
+    expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+    await act(async () => more(20).click())
+    expect(searchCalls()).toEqual([...batch(44, 25), ...batch(24, 5)])
+    expect(container.querySelectorAll(".project-dialogue-hit")).toHaveLength(2)
+    const previous = state()
+    expect(previous).toMatchObject({ query: rawQuery, date, scope: "__all-visible-projects__" })
+    expect(previous.results).toContain(t("en", "projectDialogueBatch").replace("{count}", "40"))
+    expect(previous.results).toContain("Searched: 19. Partial: 1. Skipped: 1.")
+    expect(previous.results).toContain(first.text)
+    expect(previous.results).toContain(second.text)
+    expect(readCalls()).toHaveLength(0)
+    await read(first)
+    expect(readCalls()).toEqual([readArgs(first)])
+    expect(searchCalls()).toEqual([...batch(44, 25), ...batch(24, 5)])
+    await back(first, previous)
+    await read(second)
+    expect(readCalls()).toEqual([readArgs(first), readArgs(second)])
+    await back(second, previous)
+    await act(async () => more(5).click())
+    expect(searchCalls()).toEqual([...batch(44, 25), ...batch(24, 5), ...batch(4, 0)])
+    expect(searchCalls().flatMap(([, targets]) => targets)).toHaveLength(45)
+    expect(readCalls()).toEqual([readArgs(first), readArgs(second)])
+    expect(container.querySelectorAll(".project-dialogue-hit")).toHaveLength(1)
+    await read(last)
+    expect(readCalls()).toEqual([readArgs(first), readArgs(second), readArgs(last)])
+    const beforeClose = counts()
+    await act(async () => element('.transcript-panel button[title="Close"]').click())
+    await act(async () => element(".project-dialogue-trigger").click())
+    expect(state()).toEqual({ query: "", date: "", scope: current.key, results: "" })
+    expect(counts()).toEqual(beforeClose)
+  })
+
+  it.each([
+    "filter-refresh",
+    "late-read",
+    "stale-anchor",
+    "live-date",
+    "hidden-active",
+    "removed-earlier-project",
+    "removed-earlier-project-escape",
+    "rebound-earlier-project",
+    "date-crossed",
+    "replaced-batch-session",
+    "ambiguous-batch-path",
+    "project-aba",
+    "unrelated-same-path-reader",
+    "escape-close",
+  ] as const)(
+    "keeps a project message-search return scoped to its exact reader (%s)",
+    async (mode) => {
+      const fixture = workspacePayload("Fixture", "Other", "Earlier")
+      const [current, other, earlier] = fixture.workspaces
+      const noon = new Date(2026, 2, 8, 12).getTime()
+      const first = { ...fixture.sessions[0], updatedAt: noon, title: "Current match" }
+      const second = { ...fixture.sessions[1], updatedAt: noon + 1, title: "Other match" }
+      const previous = Array.from({ length: 20 }, (_, index) => ({
+        ...fixture.sessions[2],
+        id: "previous-" + index,
+        filePath: "/synthetic/previous-" + index + ".jsonl",
+        updatedAt: noon + 100 + index,
+      }))
+      const hits = [
+        {
+          session: first,
+          anchor: { byteOffset: "42", rowSha256: "a".repeat(64) },
+          text: "checksum current",
+        },
+        {
+          session: second,
+          anchor: { byteOffset: "84", rowSha256: "b".repeat(64) },
+          text: "checksum other",
+        },
+      ]
+      const initial: BootstrapPayload = {
+        ...fixture,
+        sessions: [...previous, first, second],
+        settings: { ...fixture.settings, language: "en" },
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue(initial)
+      vi.mocked(api.searchProjectDialogue)
+        .mockReset()
+        .mockImplementation(async (_project, targets) => ({
+          hits: targets.flatMap(({ path }) => {
+            const hit = hits.find(({ session }) => session.filePath === path)
+            return hit
+              ? [{ path, role: "assistant" as const, excerpt: hit.text, anchor: hit.anchor }]
+              : []
+          }),
+          scannedSessions: targets.length,
+          partialSessions: 0,
+          skippedSessions: 0,
+        }))
+      const selected = mode === "unrelated-same-path-reader" ? hits[0] : hits[1]
+      const pending = deferred<SessionTranscript>()
+      const result = {
+        session: selected.session,
+        entries: [
+          {
+            id: "match",
+            timestamp: "",
+            role: "assistant",
+            text: selected.text,
+            dialogueText: selected.text,
+            category: "dialogue",
+          },
+        ],
+        updatedAt: selected.session.updatedAt,
+        truncated: false,
+        malformedRecords: 0,
+        incompleteLastRecord: false,
+        matchedEntryIndex: 0,
+      } as SessionTranscript
+      invokeMock.mockImplementation(async (command: string) => {
+        if (command !== "read_session_transcript") return undefined
+        if (mode === "stale-anchor")
+          throw new Error("[project_dialogue_match_stale] synthetic changed row")
+        return mode === "late-read" ? pending.promise : result
+      })
+      const readCalls = () =>
+        invokeMock.mock.calls
+          .filter(([command]) => command === "read_session_transcript")
+          .map(([, args]) => args)
+      const expectedRead = {
+        path: selected.session.filePath,
+        dialogueAnchor: selected.anchor,
+        projectDialogueScope: {
+          workspacePath: selected.session.cwd,
+          sessionId: selected.session.id,
+          cwd: selected.session.cwd,
+          createdAt: selected.session.createdAt,
+        },
+      }
+      const fieldValue = (field: HTMLInputElement, value: string) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          field,
+          value,
+        )
+        field.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const searchInput = () => element<HTMLInputElement>(".project-dialogue input[type=search]")
+      const dateInput = () => element<HTMLInputElement>(".project-dialogue input[type=date]")
+      const selectedHit = () =>
+        [...container.querySelectorAll<HTMLButtonElement>(".project-dialogue-hit")].find((button) =>
+          button.textContent?.includes(selected.text),
+        )!
+      const back = () =>
+        [...container.querySelectorAll<HTMLButtonElement>(".transcript-panel button")].find(
+          (button) => button.textContent?.trim() === "Back to search results",
+        )
+      const next = () =>
+        [...container.querySelectorAll<HTMLButtonElement>(".project-dialogue button")].find(
+          (button) => button.textContent === "Search more (2)",
+        )!
+      const searchCount = () =>
+        vi.mocked(api.searchProjectDialogue).mock.calls.flatMap(([, targets]) => targets).length
+      await act(async () => root.render(<App />))
+      await act(async () => element(".project-dialogue-trigger").click())
+      await act(async () => {
+        const field = element<HTMLSelectElement>(".project-dialogue select")
+        field.value = "__all-visible-projects__"
+        field.dispatchEvent(new Event("change", { bubbles: true }))
+        fieldValue(searchInput(), "checksum")
+        fieldValue(dateInput(), "2026-03-08")
+      })
+      await act(async () => element(".project-dialogue button[type=submit]").click())
+      expect(searchCount()).toBe(20)
+      await act(async () => next().click())
+      expect(searchCount()).toBe(22)
+      expect(container.querySelectorAll(".project-dialogue-hit")).toHaveLength(2)
+      if (mode === "live-date") {
+        const date = dateInput()
+        const validity = vi
+          .spyOn(date, "validity", "get")
+          .mockReturnValue({ ...date.validity, badInput: true })
+        try {
+          await act(async () => selectedHit().click())
+          expect(readCalls()).toHaveLength(0)
+          expect(container.querySelector(".transcript-panel")).toBeNull()
+          expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+          expect(date.getAttribute("aria-invalid")).toBe("true")
+        } finally {
+          validity.mockRestore()
+        }
+        return
+      }
+
+      await act(async () => selectedHit().click())
+      expect(readCalls()).toEqual([expectedRead])
+      expect(container.querySelector(".project-dialogue")).toBeNull()
+      expect(
+        back(),
+        "linked reader has explicit Back even when loading or the anchor is stale",
+      ).toBeDefined()
+      if (mode === "filter-refresh") {
+        await act(async () =>
+          fieldValue(element<HTMLInputElement>(".transcript-search-field input"), "different"),
+        )
+        await act(async () =>
+          element(`.transcript-panel button[title="${t("en", "transcriptRefresh")}"]`).click(),
+        )
+        expect(readCalls()).toEqual([
+          expectedRead,
+          { path: expectedRead.path, projectDialogueScope: expectedRead.projectDialogueScope },
+        ])
+        expect(back()).toBeDefined()
+      }
+      if (mode === "filter-refresh" || mode === "late-read" || mode === "stale-anchor") {
+        const before = invokeMock.mock.calls.length
+        await act(async () => back()!.click())
+        expect(searchInput().value).toBe("checksum")
+        expect(dateInput().value).toBe("2026-03-08")
+        expect(element<HTMLSelectElement>(".project-dialogue select").value).toBe(
+          "__all-visible-projects__",
+        )
+        expect(searchCount()).toBe(22)
+        expect(invokeMock.mock.calls).toHaveLength(before)
+        expect(document.activeElement).toBe(selectedHit())
+        const query = searchInput()
+        query.focus()
+        const repeatSpace = new KeyboardEvent("keydown", {
+          key: " ",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        })
+        act(() => query.dispatchEvent(repeatSpace))
+        expect(repeatSpace.defaultPrevented).toBe(false)
+        selectedHit().focus()
+        for (const key of ["Enter", " "]) {
+          const event = new KeyboardEvent("keydown", {
+            key,
+            repeat: true,
+            bubbles: true,
+            cancelable: true,
+          })
+          act(() => selectedHit().dispatchEvent(event))
+          expect(event.defaultPrevented).toBe(true)
+        }
+        expect(invokeMock.mock.calls).toHaveLength(before)
+        if (mode === "late-read") {
+          await act(async () => pending.resolve(result))
+          expect(container.querySelector(".transcript-panel")).toBeNull()
+          expect(document.activeElement).toBe(selectedHit())
+          expect(invokeMock.mock.calls).toHaveLength(before)
+        }
+        if (mode === "stale-anchor") {
+          await act(async () => selectedHit().click())
+          expect(readCalls()).toEqual([expectedRead, expectedRead])
+        }
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        return
+      }
+
+      if (mode === "escape-close") {
+        const event = new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        })
+        await act(async () => element(".transcript-panel").dispatchEvent(event))
+        expect(event.defaultPrevented).toBe(true)
+      } else if (mode === "project-aba") {
+        await act(async () => element('button.project-item[aria-label^="Other,"]').click())
+        await act(async () => element('button.project-item[aria-label^="Fixture,"]').click())
+        expect(element(".topbar-context").textContent).toContain(current.name)
+      } else if (mode === "unrelated-same-path-reader") {
+        const rows = [...container.querySelectorAll<HTMLElement>(".session-item")].filter(
+          (row) =>
+            row.querySelector(".session-select")?.getAttribute("aria-label") ===
+            selected.session.title,
+        )
+        expect(rows, "the current project's exact session row").toHaveLength(1)
+        const ordinaryRead = rows[0].querySelector<HTMLButtonElement>(".session-transcript")
+        expect(ordinaryRead).not.toBeNull()
+        expect(ordinaryRead!.disabled).toBe(false)
+        await act(async () => ordinaryRead!.click())
+        expect(readCalls()).toEqual([expectedRead, { path: expectedRead.path }])
+        expect(element(".transcript-panel").textContent).toContain(selected.text)
+        expect(element(".transcript-header small").getAttribute("title")).toBe(expectedRead.path)
+        expect(element<HTMLInputElement>(".transcript-search-field input").value).toBe("")
+        expect(back()).toBeUndefined()
+      } else {
+        const nextPayload: BootstrapPayload = {
+          ...initial,
+          workspaces:
+            mode === "hidden-active"
+              ? [current, earlier]
+              : mode === "removed-earlier-project" || mode === "removed-earlier-project-escape"
+                ? [current, other]
+                : mode === "rebound-earlier-project"
+                  ? [current, other, { ...earlier, path: "C:/fixture/Rebound" }]
+                  : initial.workspaces,
+          sessions:
+            mode === "date-crossed"
+              ? initial.sessions.map((session) =>
+                  session.id === first.id
+                    ? { ...session, updatedAt: new Date(2026, 2, 9).getTime() }
+                    : session,
+                )
+              : mode === "replaced-batch-session"
+                ? initial.sessions.map((session) =>
+                    session.id === first.id ? { ...session, id: "replacement" } : session,
+                  )
+                : mode === "ambiguous-batch-path"
+                  ? [
+                      ...initial.sessions,
+                      {
+                        ...first,
+                        id: "ambiguous",
+                        cwd: "C:/fixture/Unrelated",
+                        createdAt: "2026-03-08T01:00:00Z",
+                      },
+                    ]
+                  : initial.sessions,
+        }
+        vi.mocked(api.bootstrap).mockResolvedValue(nextPayload)
+        await act(async () => element('button[title="Refresh list"]').click())
+        if (mode === "hidden-active")
+          expect(container.querySelector(".transcript-panel")).toBeNull()
+        if (mode === "ambiguous-batch-path")
+          expect(container.querySelector(".transcript-panel")).not.toBeNull()
+      }
+      expect(back()).toBeUndefined()
+      expect(container.querySelector(".project-dialogue")).toBeNull()
+      if (container.querySelector(".transcript-panel")) {
+        const close = element('.transcript-panel button[title="Close"]')
+        close.focus()
+        if (mode === "removed-earlier-project-escape") {
+          const event = new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          })
+          await act(async () => close.dispatchEvent(event))
+          expect(event.defaultPrevented).toBe(true)
+        } else {
+          await act(async () => close.click())
+        }
+        if (mode === "removed-earlier-project" || mode === "removed-earlier-project-escape") {
+          expect(document.activeElement).toBe(element(".project-dialogue-trigger"))
+        }
+      }
+      await act(async () => element(".project-dialogue-trigger").click())
+      expect(searchInput().value).toBe("")
+      expect(dateInput().value).toBe("")
+      expect(container.querySelector(".project-dialogue-hit")).toBeNull()
+      expect(searchCount()).toBe(22)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+    },
+  )
+
   it("finds an older message by the session's last local update without lifting the scan limit", async () => {
     const fixture = workspacePayload("Fixture", "Other", "Hidden")
     const [current, other, hidden] = fixture.workspaces
@@ -9687,6 +10213,124 @@ describe("App lifecycle serialization", () => {
     )
     expect(container.querySelector(".project-dialogue")).toBeNull()
     expect(document.activeElement).toBe(button)
+  })
+
+  it("returns from quick-navigation message search to its actual project-control opener", async () => {
+    await act(async () => root.render(<App />))
+    const origin = element<HTMLButtonElement>(".project-item.is-active")
+    origin.focus()
+    act(() =>
+      origin.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ctrlKey: true,
+          shiftKey: true,
+          code: "KeyP",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    const nav = element<HTMLInputElement>(".desktop-navigation input")
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      nav,
+      "переписка",
+    )
+    act(() => nav.dispatchEvent(new Event("input", { bubbles: true })))
+    expect(container.querySelector(".desktop-navigation [role=option]")?.id).toMatch(/-dialogue$/)
+    act(() =>
+      nav.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    )
+    const query = element<HTMLInputElement>(".project-dialogue input[type=search]")
+    expect(document.activeElement).toBe(query)
+    expect(nav.isConnected).toBe(false)
+    act(() =>
+      query.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-dialogue")).toBeNull()
+    expect(document.activeElement).toBe(origin)
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    expect(api.startTerminal).not.toHaveBeenCalled()
+  })
+
+  it("does not revive the quick-navigation search opener after automatic project ABA refreshes", async () => {
+    const fixture = workspacePayload("Alpha", "Beta")
+    const [alpha, beta] = fixture.workspaces.map((workspace) => ({
+      ...workspace,
+      favorite: true,
+      pinned: true,
+    }))
+    const initial = { ...fixture, workspaces: [alpha, beta] }
+    vi.mocked(api.bootstrap).mockResolvedValue(initial)
+    await act(async () => root.render(<App />))
+    const opener = element<HTMLButtonElement>('.project-item[aria-label^="Alpha,"]')
+    expect(element(".project-item.is-active")).toBe(opener)
+    opener.focus()
+    act(() =>
+      opener.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ctrlKey: true,
+          shiftKey: true,
+          code: "KeyP",
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    const nav = element<HTMLInputElement>(".desktop-navigation input")
+    const receive = vi
+      .mocked(listen)
+      .mock.calls.find(
+        ([event]) => event === "single-instance",
+      )![1] as EventCallback<SingleInstanceEvent>
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...initial,
+      workspaces: [{ ...alpha, pinned: false, favoriteUnavailable: true }, beta],
+    })
+    await act(async () =>
+      receive({ event: "single-instance", id: 1, payload: { workspace: null, error: null } }),
+    )
+    expect(element(".project-item.is-active").getAttribute("aria-label")).toMatch(/^Beta,/)
+    expect(opener.isConnected).toBe(true)
+    expect(opener.disabled).toBe(true)
+    expect(element(".desktop-navigation input")).toBe(nav)
+    vi.mocked(api.bootstrap).mockResolvedValue({
+      ...initial,
+      workspaces: [alpha, { ...beta, pinned: false, favoriteUnavailable: true }],
+    })
+    await act(async () =>
+      receive({ event: "single-instance", id: 2, payload: { workspace: null, error: null } }),
+    )
+    expect(element(".project-item.is-active")).toBe(opener)
+    expect(opener.disabled).toBe(false)
+    expect(element(".desktop-navigation input")).toBe(nav)
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      nav,
+      "переписка",
+    )
+    act(() => nav.dispatchEvent(new Event("input", { bubbles: true })))
+    expect(container.querySelector(".desktop-navigation [role=option]")?.id).toMatch(/-dialogue$/)
+    act(() =>
+      nav.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    )
+    const query = element<HTMLInputElement>(".project-dialogue input[type=search]")
+    expect(document.activeElement).toBe(query)
+    expect(nav.isConnected).toBe(false)
+    act(() =>
+      query.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(container.querySelector(".project-dialogue")).toBeNull()
+    expect(document.activeElement).toBe(element("#workspace-main"))
+    expect(document.activeElement).not.toBe(opener)
+    expect(api.searchProjectDialogue).not.toHaveBeenCalled()
+    expect(api.startTerminal).not.toHaveBeenCalled()
   })
 
   it("isolates quick navigation while project instructions have focus", async () => {

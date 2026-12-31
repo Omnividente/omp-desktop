@@ -76,6 +76,8 @@ interface TranscriptModalProps {
   bookmarkReader?: boolean
   visibleEntries: Array<SessionTranscript["entries"][number]>
   onClose: () => void
+  onBackToSearch?: () => void
+  restoreFocus?: boolean
   onRefresh?: () => void
   onError: (message: string) => void
   onReread?: () => void
@@ -192,6 +194,8 @@ export function TranscriptModal({
   bookmarkReader,
   visibleEntries,
   onClose,
+  onBackToSearch,
+  restoreFocus = true,
   onRefresh,
   onError,
   onReread,
@@ -291,7 +295,10 @@ export function TranscriptModal({
       }
     }
   }, [savedPanelRequest, savedPanelRequestIsCurrent, transcript, transcriptSession])
-  const handleModalKeyDown = useModalFocus(panelRef, closeActiveLayer, { enabled: !suspended })
+  const handleModalKeyDown = useModalFocus(panelRef, closeActiveLayer, {
+    enabled: !suspended,
+    restoreFocus,
+  })
   useLayoutEffect(() => {
     if (suspended) return
     const action = returnToDraftSource.current
@@ -1118,6 +1125,24 @@ export function TranscriptModal({
       >
         <header className="settings-header transcript-header">
           <div>
+            {onBackToSearch && !suspended && !savedPanelRequestIsCurrent && !manageReferences && (
+              <button
+                className="button secondary transcript-back-to-search"
+                onClick={onBackToSearch}
+                onKeyDown={(event) => {
+                  if (
+                    (event.key === "Enter" || event.key === " ") &&
+                    (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229)
+                  ) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }
+                }}
+                type="button"
+              >
+                {t(lang, "projectDialogueBack")}
+              </button>
+            )}
             <h2 id="transcript-title">{transcript?.session.title ?? transcriptSession.title}</h2>
             <small title={transcript?.session.filePath ?? transcriptSession.filePath}>
               {transcript?.session.filePath ?? transcriptSession.filePath}

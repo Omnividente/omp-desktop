@@ -121,7 +121,14 @@ it("lets the user search two projects explicitly and opens the match in its own 
     id: "older-" + index,
     filePath: "/state/older-" + index + ".jsonl",
   }))
-  const hidden = { ...otherSession, updatedAt: 100, projectKey: "/hidden", cwd: "/hidden" }
+  const hidden = {
+    ...otherSession,
+    id: "hidden",
+    filePath: "/state/hidden.jsonl",
+    updatedAt: 100,
+    projectKey: "/hidden",
+    cwd: "/hidden",
+  }
   let failFirstProject!: () => void
   vi.mocked(searchProjectDialogue).mockImplementation((path) =>
     path === workspace.path
@@ -189,7 +196,24 @@ it("lets the user search two projects explicitly and opens the match in its own 
     const result = container.querySelector<HTMLButtonElement>(".project-dialogue-hit")!
     expect(result.textContent).toContain(other.name)
     act(() => result.click())
-    expect(onRead).toHaveBeenCalledExactlyOnceWith(other, otherSession, "fixture", anchor)
+    expect(onRead).toHaveBeenCalledExactlyOnceWith(
+      other,
+      otherSession,
+      "fixture",
+      anchor,
+      expect.objectContaining({
+        query: "fixture",
+        date: "",
+        scope: "__all-visible-projects__",
+        completed: expect.objectContaining({
+          attemptedProjects: new Map([
+            [workspace.key, workspace.path],
+            [other.key, other.path],
+          ]),
+        }),
+        hit: { workspace: other, session: otherSession, anchor },
+      }),
+    )
   } finally {
     act(() => root.unmount())
     container.remove()
@@ -248,7 +272,18 @@ it("keeps a completed hit when newer histories move it below the next search lim
     expect(hit()!.textContent).toContain("fixture result")
     expect(container.textContent).not.toContain("The session changed")
     act(() => hit()!.click())
-    expect(onRead).toHaveBeenCalledExactlyOnceWith(workspace, session, "fixture", anchor)
+    expect(onRead).toHaveBeenCalledExactlyOnceWith(
+      workspace,
+      session,
+      "fixture",
+      anchor,
+      expect.objectContaining({
+        query: "fixture",
+        date: "",
+        scope: null,
+        hit: { workspace, session, anchor },
+      }),
+    )
     expect(searchProjectDialogue).toHaveBeenCalledTimes(1)
 
     act(() => root.render(view(newer)))

@@ -95,7 +95,11 @@ import { resolveLang, t, type Lang, type UiKey } from "./i18n"
 import { prepareSessionDeletionConfirmation } from "./sessionDeletionConfirmation"
 import { SessionDeletionDialog, type SessionDeletionDetails } from "./SessionDeletionDialog"
 import { ProjectInstructionsModal } from "./ProjectInstructionsModal"
-import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
+import {
+  canRestoreProjectDialogueSearch,
+  ProjectDialogueSearchDialog,
+  type ProjectDialogueSearchSnapshot,
+} from "./ProjectDialogueSearchDialog"
 import { ProjectSwitcher } from "./ProjectSwitcher"
 import { RecentlyClosedTabsDialog } from "./RecentlyClosedTabsDialog"
 import { ProjectRail } from "./ProjectRail"
@@ -447,6 +451,18 @@ function visibleDialogueSession(
   )
 }
 
+type DialogueSearchOrigin = {
+  key: string
+  path: string
+  generation: number
+  trigger: HTMLElement | null
+}
+
+type DialogueSearchRoute = { token: symbol; origin: DialogueSearchOrigin } & (
+  | { kind: "search"; snapshot?: ProjectDialogueSearchSnapshot }
+  | { kind: "reader"; snapshot: ProjectDialogueSearchSnapshot; lineage: symbol }
+)
+
 type TerminalCloseReason = "ordinary" | "acknowledged-delete"
 
 type SessionDeletionPrompt = {
@@ -491,7 +507,18 @@ function App() {
     key: string
     path: string
   } | null>(null)
-  const [dialogueSearchWorkspaceKey, setDialogueSearchWorkspaceKey] = useState<string | null>(null)
+  const [dialogueSearchRoute, setDialogueSearchRouteState] = useState<DialogueSearchRoute | null>(
+    null,
+  )
+  const dialogueSearchRouteRef = useRef<DialogueSearchRoute | null>(null)
+  const dialogueSearchReturnFocus = useRef<DialogueSearchOrigin | null>(null)
+  const dialogueReaderCloseFocus = useRef<{ lineage: symbol; origin: DialogueSearchOrigin } | null>(
+    null,
+  )
+  const setDialogueSearchRoute = useCallback((next: DialogueSearchRoute | null) => {
+    dialogueSearchRouteRef.current = next
+    setDialogueSearchRouteState(next)
+  }, [])
   const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string | null>(null)
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false)
   const projectSwitcherTabIntent = useRef<{ identity: string } | null>(null)
@@ -657,6 +684,7 @@ function App() {
   const [launching, setLaunching] = useState<string | null>(null)
   const launchingRef = useRef(false)
   const [navigationOpen, setNavigationOpen] = useState(false)
+  const navigationSearchOrigin = useRef<DialogueSearchOrigin | null>(null)
   const [navigationTabPickerOpen, setNavigationTabPickerOpen] = useState(false)
   const [navigationFocusWorkspace, setNavigationFocusWorkspace] = useState<{
     path: string
@@ -963,6 +991,8 @@ function App() {
     transcriptFromReference,
     transcriptInitialSourceMode,
     transcriptSearchWorkspacePath,
+    transcriptDialogueLineage,
+    ownsDialogueLineage,
     transcriptDialogueTarget,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
@@ -1054,12 +1084,191 @@ function App() {
   useEffect(() => {
     if (otherProjectReadHidden) closeTranscript()
   }, [otherProjectReadHidden, closeTranscript])
-  const dialogueSearchOpen = dialogueSearchWorkspaceKey === selectedWorkspace?.key
+  const dialogueOriginCurrent = (origin: DialogueSearchOrigin) =>
+    origin.generation === workspaceSelectionRequestRef.current &&
+    origin.key === selectedWorkspace?.key &&
+    origin.path === selectedWorkspace.path &&
+    origin.path === currentWorkspacePathRef.current
+  const dialogueOriginValid =
+    dialogueSearchRoute !== null && dialogueOriginCurrent(dialogueSearchRoute.origin)
+  const dialogueSnapshot = dialogueSearchRoute?.snapshot
+  const dialogueSnapshotValid = useMemo(
+    () =>
+      !dialogueSnapshot ||
+      Boolean(
+        payload &&
+        selectedWorkspace &&
+        canRestoreProjectDialogueSearch(
+          dialogueSnapshot,
+          selectedWorkspace,
+          payload.workspaces,
+          payload.sessions,
+        ),
+      ),
+    [dialogueSnapshot, payload, selectedWorkspace],
+  )
+  const dialogueOtherModal = Boolean(
+    settingsOpen ||
+    settingsRecovery ||
+    startupWorkspaceWarning ||
+    incidentCenterOpen ||
+    resourceHealthOpen ||
+    codexOpen ||
+    ompFilePickerOpen ||
+    copySession ||
+    deletionPrompt ||
+    pendingOmpImportPath ||
+    projectPromptDraft ||
+    projectSwitcherOpen ||
+    recentlyClosedOpen ||
+    fileReferencesPath ||
+    pinModalOpen ||
+    navigationOpen ||
+    navigationTabPickerOpen ||
+    oneTimeLaunch ||
+    presetEditorWorkspace ||
+    answerComparisonKey ||
+    showInstructions,
+  )
+  const dialogueSearchOpen =
+    dialogueSearchRoute?.kind === "search" &&
+    dialogueOriginValid &&
+    dialogueSnapshotValid &&
+    !dialogueOtherModal &&
+    !transcriptSession
+  const dialogueReaderReady =
+    dialogueSearchRoute?.kind === "reader" &&
+    dialogueOriginValid &&
+    dialogueSnapshotValid &&
+    !dialogueOtherModal &&
+    transcriptDialogueLineage === dialogueSearchRoute.lineage &&
+    transcriptSearchWorkspacePath === dialogueSearchRoute.snapshot.hit.workspace.path &&
+    transcriptRequestedPath === dialogueSearchRoute.snapshot.hit.session.filePath &&
+    transcriptSession !== null &&
+    transcriptSession.projectKey === dialogueSearchRoute.snapshot.hit.session.projectKey &&
+    sameProjectSessionIdentity(transcriptSession, dialogueSearchRoute.snapshot.hit.session) &&
+    visibleDialogueSession(
+      payload,
+      dialogueSearchRoute.snapshot.hit.workspace.path,
+      dialogueSearchRoute.snapshot.hit.session,
+    )
   useLayoutEffect(() => {
-    if (dialogueSearchWorkspaceKey !== null && !dialogueSearchOpen) {
-      setDialogueSearchWorkspaceKey(null)
+    if (dialogueSearchRoute && !dialogueSearchOpen && !dialogueReaderReady)
+      setDialogueSearchRoute(null)
+  }, [dialogueSearchRoute, dialogueSearchOpen, dialogueReaderReady, setDialogueSearchRoute])
+  useLayoutEffect(() => {
+    // Drop the snapshot independently of the still-owned reader's eventual explicit Close.
+    const focus = dialogueReaderCloseFocus.current
+    if (
+      focus &&
+      (focus.lineage !== transcriptDialogueLineage ||
+        dialogueOtherModal ||
+        focus.origin.generation !== workspaceSelectionRequestRef.current ||
+        focus.origin.key !== selectedWorkspace?.key ||
+        focus.origin.path !== selectedWorkspace.path)
+    ) {
+      dialogueReaderCloseFocus.current = null
     }
-  }, [dialogueSearchWorkspaceKey, dialogueSearchOpen])
+  }, [dialogueSearchRoute, dialogueOtherModal, transcriptDialogueLineage, selectedWorkspace])
+  useLayoutEffect(() => {
+    const origin = dialogueSearchReturnFocus.current
+    if (!origin || dialogueSearchRoute || transcriptSession) return
+    dialogueSearchReturnFocus.current = null
+    if (
+      origin.generation !== workspaceSelectionRequestRef.current ||
+      origin.key !== selectedWorkspace?.key ||
+      origin.path !== selectedWorkspace.path ||
+      document.activeElement !== document.body ||
+      document.querySelector('[aria-modal="true"]')
+    )
+      return
+    const target = origin.trigger
+    if (
+      target?.isConnected &&
+      !target.matches(":disabled") &&
+      !target.closest("[hidden], [inert]")
+    ) {
+      let visible = true
+      for (let node: HTMLElement | null = target; node; node = node.parentElement) {
+        const style = getComputedStyle(node)
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.visibility === "collapse"
+        )
+          visible = false
+      }
+      if (visible) {
+        target.focus({ preventScroll: true })
+        if (document.activeElement === target) return
+      }
+    }
+    document.getElementById("workspace-main")?.focus({ preventScroll: true })
+  }, [dialogueSearchRoute, transcriptSession, selectedWorkspace])
+  const openDialogueSearch = (trigger?: HTMLElement | null) => {
+    if (!selectedWorkspace || dialogueSearchRouteRef.current) return
+    const active = document.activeElement
+    dialogueSearchReturnFocus.current = null
+    dialogueReaderCloseFocus.current = null
+    setDialogueSearchRoute({
+      token: Symbol(),
+      kind: "search",
+      origin: {
+        key: selectedWorkspace.key,
+        path: selectedWorkspace.path,
+        generation: workspaceSelectionRequestRef.current,
+        trigger:
+          trigger !== undefined
+            ? trigger
+            : active instanceof HTMLElement && active !== document.body
+              ? active
+              : null,
+      },
+    })
+  }
+  const closeDialogueSearch = (token: symbol) => {
+    const route = dialogueSearchRouteRef.current
+    if (!route || route.token !== token || route.kind !== "search") return
+    if (dialogueOriginCurrent(route.origin)) dialogueSearchReturnFocus.current = route.origin
+    setDialogueSearchRoute(null)
+  }
+  const backToDialogueSearch = () => {
+    const route = dialogueSearchRouteRef.current
+    if (route?.kind !== "reader" || !ownsDialogueLineage(route.lineage)) return
+    if (
+      !dialogueReaderReady ||
+      !dialogueOriginCurrent(route.origin) ||
+      !payload ||
+      !selectedWorkspace ||
+      !canRestoreProjectDialogueSearch(
+        route.snapshot,
+        selectedWorkspace,
+        payload.workspaces,
+        payload.sessions,
+      )
+    ) {
+      setDialogueSearchRoute(null)
+      return
+    }
+    dialogueReaderCloseFocus.current = null
+    closeTranscript()
+    setDialogueSearchRoute({
+      token: route.token,
+      origin: route.origin,
+      kind: "search",
+      snapshot: route.snapshot,
+    })
+  }
+  const closeDialogueReader = () => {
+    const focus = dialogueReaderCloseFocus.current
+    dialogueReaderCloseFocus.current = null
+    if (focus && ownsDialogueLineage(focus.lineage) && dialogueOriginCurrent(focus.origin)) {
+      dialogueSearchReturnFocus.current = focus.origin
+    }
+    const route = dialogueSearchRouteRef.current
+    if (route?.kind === "reader" && ownsDialogueLineage(route.lineage)) setDialogueSearchRoute(null)
+    closeTranscript()
+  }
   const scopedTranscriptVisible =
     transcriptSearchWorkspacePath === null ||
     (transcriptSession !== null &&
@@ -5393,19 +5602,43 @@ function App() {
     !navigationTabPickerOpen,
   )
   useEffect(() => {
-    if (!navigationAvailable) setNavigationOpen(false)
+    if (!navigationAvailable) {
+      navigationSearchOrigin.current = null
+      setNavigationOpen(false)
+    }
   }, [navigationAvailable])
+  useLayoutEffect(() => {
+    const origin = navigationSearchOrigin.current
+    // A background catalogue refresh can change projects without a new selection request.
+    // Once an opener loses ownership in a committed view, even an A→B→A refresh must not revive it.
+    if (navigationOpen && origin && !dialogueOriginCurrent(origin)) {
+      navigationSearchOrigin.current = null
+    }
+  })
   useEffect(() => {
     if (tabs.length === 0) setNavigationTabPickerOpen(false)
   }, [tabs.length])
+  const captureNavigationSearchOrigin = useCallback(() => {
+    const active = document.activeElement
+    navigationSearchOrigin.current = selectedWorkspace
+      ? {
+          key: selectedWorkspace.key,
+          path: selectedWorkspace.path,
+          generation: workspaceSelectionRequestRef.current,
+          trigger: active instanceof HTMLElement && active !== document.body ? active : null,
+        }
+      : null
+  }, [selectedWorkspace])
   const openDesktopNavigation = () => {
     if (
       navigationAvailable &&
       !launchingRef.current &&
       !isInstallingClientUpdate() &&
       !document.querySelector('[aria-modal="true"]')
-    )
+    ) {
+      captureNavigationSearchOrigin()
       setNavigationOpen(true)
+    }
   }
   const requestWorkspaceFocus = (path: string) => {
     setNavigationFocusWorkspace({
@@ -5440,6 +5673,8 @@ function App() {
       return
     // A held Enter belongs to the navigation dialog, not the next screen's focused control.
     navigationEnterHeld.current = fromEnter
+    const searchOrigin = navigationSearchOrigin.current
+    navigationSearchOrigin.current = null
     setNavigationOpen(false)
     if (where === "workspace") {
       if (!selectedWorkspace) return
@@ -5449,7 +5684,10 @@ function App() {
     } else if (where === "tabs") {
       if (tabsRef.current.length) setNavigationTabPickerOpen(true)
     } else if (where === "dialogue") {
-      if (selectedWorkspace) setDialogueSearchWorkspaceKey(selectedWorkspace.key)
+      // Hand off the original navigation opener, not the input about to unmount.
+      openDialogueSearch(
+        searchOrigin && dialogueOriginCurrent(searchOrigin) ? searchOrigin.trigger : null,
+      )
     } else if (where === "settings") {
       setSettingsOpenedAt(Date.now())
     } else if (where === "resources") {
@@ -5507,6 +5745,7 @@ function App() {
         )
           return
         event.preventDefault()
+        captureNavigationSearchOrigin()
         setNavigationOpen(true)
       } else if (modifier && event.shiftKey && event.code === "KeyO") {
         event.preventDefault()
@@ -5533,6 +5772,7 @@ function App() {
   }, [
     activeTabId,
     answerComparisonOpen,
+    captureNavigationSearchOrigin,
     changeRailMode,
     closeTab,
     closeTranscript,
@@ -6133,7 +6373,9 @@ function App() {
             onSearchDialogue: selectedWorkspace
               ? () => {
                   if (!document.querySelector('[aria-modal="true"]')) {
-                    setDialogueSearchWorkspaceKey(selectedWorkspace.key)
+                    openDialogueSearch(
+                      document.querySelector<HTMLElement>(".project-dialogue-trigger"),
+                    )
                   }
                 }
               : undefined,
@@ -6363,7 +6605,10 @@ function App() {
             "incidents",
           ]}
           language={lang}
-          onClose={() => setNavigationOpen(false)}
+          onClose={() => {
+            navigationSearchOrigin.current = null
+            setNavigationOpen(false)
+          }}
           onNavigate={navigateTo}
         />
       )}
@@ -6557,18 +6802,61 @@ function App() {
         />
       )}
 
-      {dialogueSearchOpen && selectedWorkspace && (
+      {dialogueSearchOpen && dialogueSearchRoute?.kind === "search" && selectedWorkspace && (
         <ProjectDialogueSearchDialog
-          key={selectedWorkspace.key}
+          key={JSON.stringify([
+            selectedWorkspace.key,
+            selectedWorkspace.path,
+            dialogueSearchRoute.origin.generation,
+          ])}
           language={lang}
           workspace={selectedWorkspace}
           workspaces={payload.workspaces}
           sessions={payload.sessions}
-          onClose={() => setDialogueSearchWorkspaceKey(null)}
-          onRead={(workspace, session, query, anchor) => {
-            if (!visibleDialogueSession(payload, workspace.path, session)) return
-            setDialogueSearchWorkspaceKey(null)
-            void loadDialogueMatch(session, query, anchor, workspace.path)
+          initialSnapshot={dialogueSearchRoute.snapshot}
+          onRestored={() => {
+            const route = dialogueSearchRouteRef.current
+            if (
+              route?.kind === "search" &&
+              route.token === dialogueSearchRoute.token &&
+              route.snapshot
+            ) {
+              setDialogueSearchRoute({ token: route.token, origin: route.origin, kind: "search" })
+            }
+          }}
+          onClose={() => closeDialogueSearch(dialogueSearchRoute.token)}
+          onRead={(workspace, session, query, anchor, snapshot) => {
+            const route = dialogueSearchRouteRef.current
+            if (
+              route?.kind !== "search" ||
+              route.token !== dialogueSearchRoute.token ||
+              !dialogueOriginCurrent(route.origin) ||
+              workspace.key !== snapshot.hit.workspace.key ||
+              workspace.path !== snapshot.hit.workspace.path ||
+              session.projectKey !== snapshot.hit.session.projectKey ||
+              !sameProjectSessionIdentity(session, snapshot.hit.session) ||
+              query !== snapshot.query.trim() ||
+              anchor.byteOffset !== snapshot.hit.anchor.byteOffset ||
+              anchor.rowSha256 !== snapshot.hit.anchor.rowSha256 ||
+              !visibleDialogueSession(payload, workspace.path, session) ||
+              !canRestoreProjectDialogueSearch(
+                snapshot,
+                selectedWorkspace,
+                payload.workspaces,
+                payload.sessions,
+              )
+            )
+              return
+            const lineage = Symbol()
+            dialogueReaderCloseFocus.current = { lineage, origin: route.origin }
+            setDialogueSearchRoute({
+              token: route.token,
+              origin: route.origin,
+              kind: "reader",
+              snapshot,
+              lineage,
+            })
+            void loadDialogueMatch(session, query, anchor, workspace.path, lineage)
           }}
         />
       )}
@@ -6668,7 +6956,9 @@ function App() {
           lang={lang}
           launching={launching}
           onClearSearch={() => setTranscriptSearch("")}
-          onClose={closeTranscript}
+          onClose={transcriptDialogueLineage !== null ? closeDialogueReader : closeTranscript}
+          onBackToSearch={dialogueReaderReady ? backToDialogueSearch : undefined}
+          restoreFocus={transcriptDialogueLineage === null}
           onError={showError}
           onModeChange={setTranscriptMode}
           onRefresh={

@@ -3372,6 +3372,12 @@ button:disabled,
   min-width: 0;
 }
 
+.transcript-back-to-search {
+  max-width: 100%;
+  margin-bottom: 8px;
+  white-space: normal;
+}
+
 .transcript-header h2 {
   overflow: hidden;
   text-overflow: ellipsis;

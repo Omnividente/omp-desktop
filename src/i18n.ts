@@ -439,6 +439,7 @@ export const UI_TEXT = {
     noProject: "Нет проекта",
     projectDialogueTrigger: "Поиск по сообщениям",
     projectDialogueTitle: "Поиск по сообщениям проекта",
+    projectDialogueBack: "Назад к результатам поиска",
     projectDialogueWorkspace: "Где искать",
     projectDialogueAllVisible: "Все видимые проекты",
     projectDialogueAllScope:
@@ -2189,6 +2190,7 @@ export const UI_TEXT = {
     noProject: "No project",
     projectDialogueTrigger: "Search messages",
     projectDialogueTitle: "Search project messages",
+    projectDialogueBack: "Back to search results",
     projectDialogueWorkspace: "Search in",
     projectDialogueAllVisible: "All visible projects",
     projectDialogueAllScope:
@@ -3945,6 +3947,7 @@ export const UI_TEXT = {
     noProject: "无项目",
     projectDialogueTrigger: "搜索消息",
     projectDialogueTitle: "搜索项目消息",
+    projectDialogueBack: "返回搜索结果",
     projectDialogueWorkspace: "搜索范围",
     projectDialogueAllVisible: "所有可见项目",
     projectDialogueAllScope:
