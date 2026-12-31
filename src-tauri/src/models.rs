@@ -1200,6 +1200,8 @@ pub struct SessionTranscript {
     pub omp_labels: Option<TranscriptOmpLabels>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub source_identity_verified: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_saved_branch_readable: bool,
     pub updated_at: u64,
     pub truncated: bool,
     pub malformed_records: usize,

@@ -400,6 +400,102 @@ it("reads the narrow branch only on demand and never broadens on refresh", async
   expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
 })
 
+it("only enables the saved branch for a verified legacy-compaction capability", async () => {
+  const full = {
+    ...branchedSnapshot("/legacy.jsonl"),
+    malformedRecords: 1,
+    sourceIdentityVerified: false,
+    legacySavedBranchReadable: true,
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  expect(state.transcriptSavedBranchAllowed).toBe(true)
+  expect(state.transcript).toBe(full)
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
+  expect(readScopedSessionTranscript).not.toHaveBeenCalled()
+
+  const branch = { ...savedBranch(full), legacySavedBranchReadable: undefined }
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(branch)
+  await act(async () => state.setMode("savedBranch"))
+  expect(readScopedSessionTranscript).toHaveBeenCalledExactlyOnceWith(full.session, "savedBranch")
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "current"])
+  expect(state.transcript?.malformedRecords).toBe(1)
+  expect(state.transcript?.sourceIdentityVerified).toBe(false)
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(null)
+  await act(async () => state.refreshTranscript())
+  expect(state.transcriptMode).toBe("savedBranch")
+  expect(state.visibleEntries).toEqual([])
+  expect(readSessionTranscript).toHaveBeenCalledTimes(1)
+
+  vi.mocked(readScopedSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.setMode("all"))
+  expect(readScopedSessionTranscript).toHaveBeenLastCalledWith(full.session, "ordinary")
+  expect(state.visibleEntries.map((e) => e.id)).toEqual(["shared", "archived", "current"])
+  expect(state.transcriptSavedBranchAllowed).toBe(true)
+  expect(state.transcript?.malformedRecords).toBe(1)
+})
+
+it.each([
+  { legacySavedBranchReadable: false },
+  { legacySavedBranchReadable: undefined },
+  { legacySavedBranchReadable: "true" as unknown as boolean },
+  { truncated: true },
+  { incompleteLastRecord: true },
+  { entries: [] },
+])("withholds the legacy branch when any normal gate fails: %o", async (patch) => {
+  const full = {
+    ...branchedSnapshot("/legacy.jsonl"),
+    malformedRecords: 1,
+    legacySavedBranchReadable: true,
+    ...patch,
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)
+  await act(async () => state.loadTranscript(full.session))
+  expect(state.transcriptSavedBranchAllowed).toBe(false)
+  await act(async () => state.setMode("savedBranch"))
+  expect(readScopedSessionTranscript).not.toHaveBeenCalled()
+})
+
+it.each([{ source: "codex" }, { createdAt: "" }])(
+  "withholds legacy branch for unsupported source or missing identity: %o",
+  async (patch) => {
+    const full = branchedSnapshot("/legacy.jsonl")
+    const legacy = {
+      ...full,
+      session: { ...full.session, ...patch },
+      malformedRecords: 1,
+      legacySavedBranchReadable: true,
+    }
+    vi.mocked(readSessionTranscript).mockResolvedValueOnce(legacy)
+    await act(async () => state.loadTranscript(legacy.session))
+    expect(state.transcriptSavedBranchAllowed).toBe(false)
+    expect(readScopedSessionTranscript).not.toHaveBeenCalled()
+  },
+)
+
+it("never authorizes shortcut or bookmark actions with the legacy branch capability", async () => {
+  const { full, bookmark } = bookTrans()
+  const legacy = {
+    ...full,
+    session: { ...full.session, source: "omp" },
+    malformedRecords: 1,
+    sourceIdentityVerified: false,
+    legacySavedBranchReadable: true,
+  }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(legacy)
+  await act(async () => state.loadTranscriptBookmark(legacy.session, bookmark))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toBeTruthy()
+  expect(state.transcriptSavedBranchAllowed).toBe(false)
+  expect(state.transcriptBookmarkEntryId).toBeNull()
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(legacy)
+  await act(async () => state.loadProjectShortcut(legacy.session))
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toBeTruthy()
+  expect(state.transcriptSavedBranchAllowed).toBe(false)
+  expect(readScopedSessionTranscript).not.toHaveBeenCalled()
+})
+
 it("aborts a saved-branch result for a replacement at the same path", async () => {
   const full = branchedSnapshot("/a.jsonl")
   vi.mocked(readSessionTranscript).mockResolvedValueOnce(full)

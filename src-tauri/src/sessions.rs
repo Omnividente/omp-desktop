@@ -2150,7 +2150,7 @@ pub(crate) fn read_scoped_project_dialogue(
         })
         .ok_or_else(unverified)?;
     let transcript =
-        assemble_session_transcript(&path, session, regions, TranscriptEntryFilter::All, anchor);
+        assemble_session_transcript(&path, session, &regions, TranscriptEntryFilter::All, anchor);
     if anchor.is_some() && transcript.matched_entry_index.is_none() {
         return Err(
             "[project_dialogue_match_stale] Исходное совпадение больше недоступно".to_owned(),
@@ -2543,7 +2543,7 @@ pub(crate) fn read_verified_session_transcript(
     } else {
         TranscriptEntryFilter::All
     };
-    let mut result = assemble_session_transcript(&path, session, regions, filter, None);
+    let mut result = assemble_session_transcript(&path, session, &regions, filter, None);
     result.source_identity_verified =
         verified && result.malformed_records == 0 && !result.incomplete_last_record;
     Ok(result)
@@ -2885,9 +2885,12 @@ fn read_session_transcript_with_filter(
             false,
         )
     };
-    let mut result = assemble_session_transcript(&path, session, regions, entry_filter, anchor);
+    let mut result = assemble_session_transcript(&path, session, &regions, entry_filter, anchor);
     result.source_identity_verified =
         source_binding && result.malformed_records == 0 && !result.incomplete_last_record;
+    if source_binding && entry_filter == TranscriptEntryFilter::All && anchor.is_none() {
+        result.legacy_saved_branch_readable = legacy_saved_branch_readable(&regions, &result);
+    }
     Ok(result)
 }
 
@@ -2938,40 +2941,29 @@ fn read_scoped_session_transcript_with_limits(
         };
     }
     let branch = if view == ScopedTranscriptView::SavedBranch {
-        let mut capture = saved_branch::SavedBranchCapture::default();
-        for (physical_line, row) in regions
-            .prefix
-            .split_inclusive(|byte| *byte == b'\n')
-            .enumerate()
-        {
-            if row.iter().all(u8::is_ascii_whitespace) {
-                continue;
-            }
-            let Ok(record) = serde_json::from_slice::<saved_branch::BranchRecord>(row) else {
-                return Ok(None);
-            };
-            if !record.unique_fields || capture.observe(&record.value, physical_line, row).is_none()
-            {
-                return Ok(None);
-            }
-        }
-        let Some(ids) = capture.finish(&session.id, &session.cwd, &session.created_at) else {
+        let Some(branch) = saved_branch::capture_snapshot(
+            &regions.prefix,
+            &session.id,
+            &session.cwd,
+            &session.created_at,
+            session.source == "omp",
+        ) else {
             return Ok(None);
         };
-        Some(ids)
+        Some(branch)
     } else {
         None
     };
     let mut result =
-        assemble_session_transcript(&path, session, regions, TranscriptEntryFilter::All, None);
+        assemble_session_transcript(&path, session, &regions, TranscriptEntryFilter::All, None);
     let complete = result.malformed_records == 0 && !result.incomplete_last_record;
-    if view == ScopedTranscriptView::SavedBranch && !complete {
-        return Ok(None);
-    }
-    if let Some(ids) = branch {
+    if let Some(branch) = branch {
+        if result.incomplete_last_record || branch.legacy_rows != result.malformed_records {
+            return Ok(None);
+        }
         result.entries.retain_mut(|entry| {
             if entry.category != crate::models::TranscriptEntryCategory::Dialogue
-                || !ids.contains(&entry.id)
+                || !branch.ids.contains(&entry.id)
             {
                 return false;
             }
@@ -2988,16 +2980,56 @@ fn read_scoped_session_transcript_with_limits(
         result.omp_labels = None;
         result.recorded_exit = None;
         result.saved_schedule = None;
+        if branch.legacy_rows != 0 {
+            result.session.saved_schedule = None;
+        }
     } else {
         result.source_identity_verified = complete;
+        result.legacy_saved_branch_readable = legacy_saved_branch_readable(&regions, &result);
     }
     Ok(Some(result))
+}
+
+// Called only on an ordinary, fully source-bound read. Healthy histories
+// return immediately; legacy graph proof never upgrades source identity.
+fn legacy_saved_branch_readable(regions: &TranscriptRegions, result: &SessionTranscript) -> bool {
+    use crate::{models::SavedBranchIdentity, saved_branch};
+    if result.malformed_records == 0
+        || result.incomplete_last_record
+        || regions.truncated
+        || !regions.whole_file_stamp_stable
+        || result.session.source != "omp"
+    {
+        return false;
+    }
+    let expected = SavedBranchIdentity {
+        file_path: result.session.file_path.clone(),
+        id: result.session.id.clone(),
+        cwd: result.session.cwd.clone(),
+        created_at: result.session.created_at.clone(),
+    };
+    saved_branch::matches_snapshot_header(&regions.prefix, &expected)
+        && saved_branch::capture_snapshot(
+            &regions.prefix,
+            &expected.id,
+            &expected.cwd,
+            &expected.created_at,
+            true,
+        )
+        .is_some_and(|branch| {
+            branch.legacy_rows == result.malformed_records
+                && result.entries.iter().any(|entry| {
+                    entry.category == crate::models::TranscriptEntryCategory::Dialogue
+                        && entry.dialogue_text.is_some()
+                        && branch.ids.contains(&entry.id)
+                })
+        })
 }
 
 fn assemble_session_transcript(
     path: &Path,
     mut session: SessionSummary,
-    regions: TranscriptRegions,
+    regions: &TranscriptRegions,
     entry_filter: TranscriptEntryFilter,
     anchor: Option<&ProjectDialogueAnchor>,
 ) -> SessionTranscript {
@@ -3102,6 +3134,7 @@ fn assemble_session_transcript(
         session,
         entries,
         source_identity_verified: false,
+        legacy_saved_branch_readable: false,
         omp_labels,
         updated_at: modified_millis(path),
         truncated: regions.truncated,
@@ -6783,6 +6816,25 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(crate) struct IsolatedCodexThreadNames(Option<HashMap<String, String>>);
+
+#[cfg(test)]
+impl IsolatedCodexThreadNames {
+    pub(crate) fn new() -> Self {
+        Self(TEST_CODEX_THREAD_NAMES.with(|names| names.replace(Some(HashMap::new()))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for IsolatedCodexThreadNames {
+    fn drop(&mut self) {
+        TEST_CODEX_THREAD_NAMES.with(|names| {
+            names.replace(self.0.take());
+        });
+    }
+}
+
 fn load_codex_thread_names() -> HashMap<String, String> {
     #[cfg(test)]
     if let Some(names) = TEST_CODEX_THREAD_NAMES.with(|names| names.borrow().clone()) {
@@ -6893,6 +6945,7 @@ impl IfEmpty for String {
 
 #[cfg(test)]
 mod tests {
+    use super::IsolatedCodexThreadNames;
     use super::{
         apply_handoff_title_pins, apply_session_primary_provider_pin, apply_session_title_pin,
         atomic_write_file, atomic_write_file_with, atomic_write_private_file, build_workspaces,
@@ -6918,22 +6971,6 @@ mod tests {
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
-
-    struct IsolatedCodexThreadNames(Option<HashMap<String, String>>);
-
-    impl IsolatedCodexThreadNames {
-        fn new() -> Self {
-            Self(super::TEST_CODEX_THREAD_NAMES.with(|names| names.replace(Some(HashMap::new()))))
-        }
-    }
-
-    impl Drop for IsolatedCodexThreadNames {
-        fn drop(&mut self) {
-            super::TEST_CODEX_THREAD_NAMES.with(|names| {
-                names.replace(self.0.take());
-            });
-        }
-    }
 
     #[test]
     fn tab_title_pin_verifies_unique_catalog_entry_and_uncached_current_header() {
