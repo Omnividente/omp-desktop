@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { beginScenario, completeScenarios, finalize, identity, save } from './report.mjs'
+import { beginScenario, cleanSteps, completeScenarios, finalize, identity, save } from './report.mjs'
 import { regions, geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
@@ -349,4 +349,60 @@ test('Markdown refuses clipped rows and exposes them using only reader scrolling
   obstructed = true
   assert.equal(check(), false, 'an occluded body cell is still a failure')
   assert.equal(offset, 20)
+})
+
+test('native diagnostics whitelist revalidates exact protocol details only on failure rows', () => {
+  const http = { transport: 'http', operation: 'element-click', status: 400, category: 'element-not-interactable' }
+  const list = { transport: 'http', operation: 'webview-list', status: 500, category: 'http-error' }
+  const cdp = { transport: 'cdp', operation: 'Input.dispatchMouseEvent', code: -32000, category: 'server', phase: 'mouseReleased' }
+  const evaluation = { transport: 'cdp', operation: 'Runtime.evaluate', code: null, category: 'evaluation-exception' }
+  const row = { step: 'failure', code: 'driver-request', nativeFailure: http }
+  const privateFields = { message: 'private', url: 'private', path: 'private', args: ['private'], body: 'private', selector: 'private', output: 'private', stack: 'private' }
+  assert.deepEqual(cleanSteps([
+    { ...row, ...privateFields, nativeFailure: { ...http, ...privateFields } },
+    { ...row, nativeFailure: list },
+    { step: 'failure', code: 'cdp-command', nativeFailure: { ...cdp, ...privateFields } },
+    { step: 'failure', code: 'webview-evaluation', nativeFailure: evaluation },
+  ]), [row, { ...row, nativeFailure: list }, { step: 'failure', code: 'cdp-command', nativeFailure: cdp }, { step: 'failure', code: 'webview-evaluation', nativeFailure: evaluation }])
+  const invalid = [
+    { ...row, nativeFailure: { ...http, operation: 'private' } },
+    { ...row, nativeFailure: { ...http, status: '400' } },
+    { ...row, nativeFailure: { ...http, status: 200 } },
+    { ...row, nativeFailure: { ...http, category: 'private' } },
+    { ...row, nativeFailure: { ...http, operation: 'webview-list' } },
+    { ...row, nativeFailure: { ...http, category: 'http-error' } },
+    { ...row, code: 'cdp-command' },
+    { ...row, step: 'Markdown' },
+    { step: 'failure', code: 'cdp-command', nativeFailure: { ...cdp, phase: 'keyDown' } },
+    { step: 'failure', code: 'cdp-command', nativeFailure: { ...cdp, code: -65537 } },
+    { step: 'failure', code: 'cdp-command', nativeFailure: { ...cdp, code: null, category: 'unknown' } },
+    { step: 'failure', code: 'cdp-command', nativeFailure: { ...cdp, category: 'invalid-request' } },
+    { step: 'failure', code: 'cdp-timeout', nativeFailure: cdp },
+    { step: 'failure', code: 'cdp-command', nativeFailure: { ...cdp, operation: 'private' } },
+    { step: 'failure', code: 'webview-evaluation', nativeFailure: { ...evaluation, phase: 'mouseReleased' } },
+  ]
+  for (const item of invalid) {
+    const clean = cleanSteps([item])
+    assert.equal(clean.length, 1)
+    assert.equal(clean[0].nativeFailure, undefined)
+    assert.doesNotMatch(JSON.stringify(clean), /private/)
+  }
+  assert.equal(completeScenarios({ requested: 'Markdown', scenarios: { Sessions: { status: 'passed' }, Markdown: { status: 'passed' } } },
+    [{ step: 'Sessions' }, { step: 'Sessions-passed' }, { step: 'Markdown' }, { step: 'Markdown-passed' }, row, { step: 'complete' }]), false)
+})
+
+test('native diagnostics finalizer retains sanitized primary detail and valid prior PNG, never passes a failure', t => {
+  const { result, path, log, steps, finish, evidence } = fixture(t)
+  result.status = 'failed'
+  result.failure = 'smoke-timeout'
+  save(path, result)
+  const detail = { transport: 'http', operation: 'element-lookup', status: 404, category: 'stale-element-reference' }
+  const row = { step: 'failure', code: 'driver-request', nativeFailure: detail, file: 'host', line: 43 }
+  save(log, [...steps.slice(0, -1), { ...row, nativeFailure: { ...detail, message: 'private', url: 'private', path: 'private' }, command: 'private' }, { step: 'cleanup-failure' }])
+  const { final, trace } = finish('failure')
+  assert.equal(final.status, 'failed')
+  assert.equal(final.failure, 'smoke-timeout')
+  assert.deepEqual(trace.slice(-3), [row, { step: 'cleanup-failure' }, { step: 'smoke-timeout' }])
+  assert.deepEqual(final.screenshots, result.screenshots)
+  assert.deepEqual(readFileSync(join(evidence, 'markdown.png')), png)
 })

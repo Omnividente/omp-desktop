@@ -6,6 +6,7 @@ import { readFile, readdir, readlink, realpath } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { cdpError, driverCategory, httpError, httpOperation, transportCategory, validCdpCode } from './transport-diagnostics.mjs'
 
 export const windows = process.platform === 'win32'
 
@@ -40,11 +41,50 @@ async function freePort() {
   return port
 }
 
-async function request(url, method = 'GET', body) {
-  const response = await fetch(url, { method, redirect: 'error', signal: AbortSignal.timeout(20000),
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  requireThat(response.ok, 'driver-request')
-  return response.json()
+// Only inspect the fixed error category on our owned loopback driver. Never log
+// the body; a malformed or oversized body still fails the original operation.
+async function errorCategory(response) {
+  let reader
+  try {
+    reader = response.body?.getReader()
+    if (!reader) return 'invalid-error-json'
+    const bytes = new Uint8Array(16 * 1024)
+    let offset = 0, chunks = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (++chunks > 1024 || value.length > bytes.length - offset) {
+        void reader.cancel().catch(() => {})
+        return 'error-body-limit'
+      }
+      bytes.set(value, offset)
+      offset += value.length
+    }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset))
+      return driverCategory(JSON.parse(text)?.value?.error)
+    } catch { return 'invalid-error-json' }
+  } catch { return 'error-body-read' }
+  finally { try { reader?.releaseLock() } catch { /* primary HTTP status remains authoritative */ } }
+}
+
+export async function request(url, method, body, operation, fetcher = fetch) {
+  requireThat(httpOperation(operation), 'driver-request')
+  let response
+  try {
+    response = await fetcher(url, { method, redirect: 'error', signal: AbortSignal.timeout(20000),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  } catch (error) {
+    throw httpError(operation, null, transportCategory(error))
+  }
+  if (!response.ok) {
+    const category = operation === 'webview-list' ? 'http-error' : await errorCategory(response)
+    if (operation === 'webview-list') void response.body?.cancel().catch(() => {})
+    throw httpError(operation, response.status, category)
+  }
+  try { return await response.json() } catch {
+    throw httpError(operation, response.status, 'response-json')
+  }
 }
 
 // Only a successful query with zero listeners may retry. Never log shell output.
@@ -104,9 +144,58 @@ export function stopWindowsTree(pid, exe) {
 }
 
 // A failed stop must not replace the attach diagnosis with its command line.
-export async function failWindowsAttach(error, stop) {
-  try { await stop() } catch { error.cleanupFailed = true }
+const failedCleanup = new WeakSet()
+export const cleanupFailed = error => error instanceof Error && (error.cleanupFailed === true || failedCleanup.has(error))
+export async function failAttach(error, stop) {
+  if (!(error instanceof Error)) error = new Error('native-operation')
+  try { await stop() } catch {
+    failedCleanup.add(error)
+    try { error.cleanupFailed = true } catch { /* preserve even an immutable Error */ }
+  }
   throw error
+}
+
+// Commands are sequential; ignore unsolicited CDP notifications.
+export function createCdpSender(socket, timeout = 10000) {
+  let id = 0
+  return async function send(method, params = {}) {
+    const sequence = ++id
+    const controller = new AbortController()
+    let timer
+    try {
+      const reply = await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(cdpError('cdp-timeout', method, params.type)), timeout)
+        socket.addEventListener('message', event => {
+          let response
+          try { response = JSON.parse(event.data) } catch {
+            reject(cdpError('cdp-command', method, params.type, null, 'response'))
+            return
+          }
+          if (!response || typeof response !== 'object' || Array.isArray(response)) {
+            reject(cdpError('cdp-command', method, params.type, null, 'response'))
+          } else if (response.id === sequence) resolve(response)
+        }, { signal: controller.signal })
+        try { socket.send(JSON.stringify({ id: sequence, method, params })) } catch {
+          reject(cdpError('cdp-command', method, params.type, null, 'send'))
+        }
+      })
+      // A matched id alone is not acknowledgement. In particular, never
+      // proceed from an ambiguous press response to the next input event.
+      const hasResult = Object.hasOwn(reply, 'result'), hasError = Object.hasOwn(reply, 'error')
+      const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+      if (hasResult === hasError ||
+          (hasResult && !record(reply.result)) ||
+          (hasError && (!record(reply.error) || !Object.hasOwn(reply.error, 'code') || !validCdpCode(reply.error.code) ||
+            !Object.hasOwn(reply.error, 'message') || typeof reply.error.message !== 'string'))) {
+        throw cdpError('cdp-command', method, params.type, null, 'response')
+      }
+      if (hasError) throw cdpError('cdp-command', method, params.type, reply.error.code)
+      return reply.result
+    } finally {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }
 }
 
 async function attachWindows(app, port, base, stop) {
@@ -115,7 +204,7 @@ async function attachWindows(app, port, base, stop) {
     return probeWindowsListener(app.pid, port)
   }, 45000)
   const page = await until('webview-page', async () => {
-    const targets = (await request(base + '/json/list')).filter(t => t.type === 'page' &&
+    const targets = (await request(base + '/json/list', 'GET', undefined, 'webview-list')).filter(t => t.type === 'page' &&
       t.title === 'OMP Desktop' && /^http:\/\/tauri\.localhost\/(index\.html)?$/.test(t.url))
     requireThat(targets.length <= 1, 'ambiguous-page')
     return targets[0]
@@ -126,31 +215,10 @@ async function attachWindows(app, port, base, stop) {
   const socket = new WebSocket(ws)
   stop.disconnect = () => socket.close()
   await once(socket, 'open', { signal: AbortSignal.timeout(6000) })
-  // Commands are sequential; ignore unsolicited CDP notifications.
-  let id = 0
-  async function send(method, params = {}) {
-    const sequence = ++id
-    const controller = new AbortController()
-    let timer
-    try {
-      const reply = await new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('cdp-timeout')), 10000)
-        socket.addEventListener('message', event => {
-          const response = JSON.parse(event.data)
-          if (response.id === sequence) resolve(response)
-        }, { signal: controller.signal })
-        socket.send(JSON.stringify({ id: sequence, method, params }))
-      })
-      requireThat(!reply.error, 'cdp-command')
-      return reply.result
-    } finally {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }
+  const send = createCdpSender(socket)
   const evaluate = async expression => {
     const result = await send('Runtime.evaluate', { expression, returnByValue: true })
-    requireThat(!result.exceptionDetails, 'webview-evaluation')
+    if (result.exceptionDetails) throw cdpError('webview-evaluation', 'Runtime.evaluate')
     return result.result.value
   }
   const version = (await send('Browser.getVersion')).product.match(/^(?:Edg|Chrome)\/(\d+(?:\.\d+){1,3})$/)?.[1]
@@ -196,18 +264,18 @@ async function attachLinux(driver, port, base, exe, stop) {
     if (!socket) return false
     for (const fd of await readdir(`${proc}/fd`)) {
       const target = await readlink(`${proc}/fd/${fd}`).catch(() => null)
-      if (target === `socket:[${socket[9]}]`) return (await request(base + '/status')).value.ready
+      if (target === `socket:[${socket[9]}]`) return (await request(base + '/status', 'GET', undefined, 'driver-status')).value.ready
     }
     return false
   })
   const { value } = await request(base + '/session', 'POST', { capabilities: { alwaysMatch: {
     'webkitgtk:browserOptions': { binary: exe, args: [] },
-  } } })
+  } } }, 'session-create')
   requireThat(/^[a-zA-Z0-9-]{4,128}$/.test(value.sessionId) && value.capabilities.browserName === 'wry', 'wry-session')
   const endpoint = `${base}/session/${value.sessionId}`
-  stop.disconnect = () => request(endpoint, 'DELETE')
-  const post = async (path, body) => (await request(endpoint + path, 'POST', body)).value
-  const evaluate = expression => post('/execute/sync', { script: `return (${expression});`, args: [] })
+  stop.disconnect = () => request(endpoint, 'DELETE', undefined, 'session-delete')
+  const post = async (path, body, operation) => (await request(endpoint + path, 'POST', body, operation)).value
+  const evaluate = (expression, operation = 'execute-sync') => post('/execute/sync', { script: `return (${expression});`, args: [] }, operation)
   const pid = await until('desktop-child', async () => {
     const children = await readFile(`${proc}/task/${driver.pid}/children`, 'utf8')
     for (const child of children.trim().split(/\s+/)) {
@@ -222,18 +290,18 @@ async function attachLinux(driver, port, base, exe, stop) {
   if (process.argv[2] === '--local-linux') x('windowfocus', '--sync', window)
   else x('windowactivate', '--sync', window)
   const element = async expression => {
-    const id = (await evaluate(expression))?.['element-6066-11e4-a52e-4f735466cecf']
+    const id = (await evaluate(expression, 'element-lookup'))?.['element-6066-11e4-a52e-4f735466cecf']
     requireThat(typeof id === 'string' && /^[a-zA-Z0-9._:-]+$/.test(id), 'gtk-element')
     return '/element/' + id
   }
   return {
     pid, engine: 'WebKitGTK', version: command('dpkg-query', ['-W', '-f=${Version}', 'libwebkit2gtk-4.1-0']), evaluate,
-    click: async selector => post(await element(`document.querySelector(${JSON.stringify(selector)})`) + '/click', {}),
+    click: async selector => post(await element(`document.querySelector(${JSON.stringify(selector)})`) + '/click', {}, 'element-click'),
     text: async text => {
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       // xterm's helper textarea is not an ordinary WebDriver text field.
       if (/^[a-z]+$/.test(text)) x('type', '--', text)
-      else await post(await element('document.activeElement') + '/value', { text })
+      else await post(await element('document.activeElement') + '/value', { text }, 'element-value')
     },
     key(key) {
       const chord = { Enter: 'Return', Escape: 'Escape', 'Control+Shift+F6': 'ctrl+shift+F6' }[key]
@@ -241,12 +309,12 @@ async function attachLinux(driver, port, base, exe, stop) {
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)
     },
-    resize: (width, height) => post('/window/rect', { x: 30, y: 30, width, height }),
+    resize: (width, height) => post('/window/rect', { x: 30, y: 30, width, height }, 'window-rect'),
     async screenshot() {
       // WebKitGTK's screenshot endpoint can hang after a resize or modal change.
       // Wait for paint, then capture just the verified X11 client, never the root window.
       await post('/execute/async', { args: [], script:
-        'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)))' })
+        'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)))' }, 'execute-async')
       requireThat(Number(x('getwindowpid', window)) === pid && await realpath(`/proc/${pid}/exe`) === exe, 'gtk-window')
       return execFileSync('/usr/bin/import', ['-silent', '-window', window, '-strip', 'png24:-'], {
         timeout: 10000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
@@ -288,8 +356,6 @@ export async function launch(root, env, exe) {
       })
     } }
   } catch (error) {
-    if (windows) return failWindowsAttach(error, stop)
-    await stop()
-    throw error
+    return failAttach(error, stop)
   }
 }

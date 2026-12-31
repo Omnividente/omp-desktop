@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { launch, ps, requireThat, until, windows } from './host.mjs'
+import { cleanupFailed, launch, ps, requireThat, until, windows } from './host.mjs'
+import { safeNativeFailure } from './transport-diagnostics.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
 import { geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 
@@ -383,11 +384,13 @@ try {
 } catch (error) {
   result.status = 'failed'
   if (current) result.scenarios[current].status = 'failed'
-  result.failure ??= failureCode(error.message)
+  const code = failureCode(error?.message)
+  result.failure ??= code
   // Retain only file/line coordinates from our own witness, never native command arguments.
-  const location = error.stack?.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/)
-  steps.push({ step: 'failure', code: result.failure, file: location?.[1], line: Number(location?.[2]) || undefined })
-  if (error.cleanupFailed === true) steps.push({ step: 'cleanup-failure' })
+  const location = typeof error?.stack === 'string' ? error.stack.match(/native-smoke\/(host|run|clipboard|report)\.mjs:(\d+):\d+/) : undefined
+  const nativeFailure = safeNativeFailure(code, error?.nativeFailure)
+  steps.push({ step: 'failure', code, ...(nativeFailure ? { nativeFailure } : {}), file: location?.[1], line: Number(location?.[2]) || undefined })
+  if (cleanupFailed(error)) steps.push({ step: 'cleanup-failure' })
   process.exitCode = 1
   // Cleanup can itself hang or be interrupted. Keep the primary failure and location.
   record(result.failure)
