@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "source": "c8818c0ff460a60171547c50b94d4dbe3e8f112c",
+  "tree": "9e8b6e417fe3e63a522d1071481203f159f12215",
+  "base": "f8ccdb99bc8553628462cbe72a1b8012e9e1ccbd",
+  "branch": "refs/heads/dot/proof-legacy-saved-branch-native-once",
+  "productPins": {
+    "src/main.tsx": {
+      "blob": "e22549b40ebfcb9dc8d713a70c5d36175f443da9",
+      "sha256": "acda4ee7ec4be3c83b89b5829b1931ffed4ebf254ae3f3b38a6f90557b8fbe15"
+    },
+    "src-tauri/build.rs": {
+      "blob": "d860e1e6a7cac333c3cc0bc9cb67faf286b07d69",
+      "sha256": "487059eaf8a947b80f20a9aacac038a5047b2ad69d2401b827376c67d6fe847f"
+    },
+    "src-tauri/capabilities/default.json": {
+      "blob": "9e98e99489d271c362b5db954b14755e74729703",
+      "sha256": "103d91e107f6e3cc78b90371e53f24743f33499a72d18f5f36f876454c60dc0d"
+    },
+    "src-tauri/Cargo.lock": {
+      "blob": "a76027df6e4ac71226e2eacc1b9564ed01ae2836",
+      "sha256": "0303e0da3fd616a4e42b69d17acb1482a7dc87a5a13eda9283f0d926c7eb7306"
+    },
+    "src-tauri/tauri.conf.json": {
+      "blob": "1c4cbbe80e5f7d815c645e69c5e5b24526205687",
+      "sha256": "e946cf6f7f518be73571f9b7fd53b1490e1bebe1d815aa207b01d4b1d826eb00"
+    },
+    "src-tauri/src/lib.rs": {
+      "blob": "4693d9c446a60720e88d43aebf472e606d2bc49d",
+      "sha256": "770b24604b006954e6d10bcde6ad3f3b57cc491cf98351e4481df780e16bf11c"
+    },
+    "src-tauri/src/saved_branch.rs": {
+      "blob": "d254506056dd52569e12881768aabdb6da511dba",
+      "sha256": "2bff91d280d48aeaa593b9b48761601064dd37ce63934794c4fbc5a1efcf859c"
+    },
+    "src/useTranscript.ts": {
+      "blob": "710a6f44f539c2a2e6fcbccdaba347a5c85c4ead",
+      "sha256": "e3ed1767b3e441db466ebdfe266fd86463311ed16caca8254f45dfd666ecf0a6"
+    },
+    "src/TranscriptModal.tsx": {
+      "blob": "7682aecd244abd037dca914e42f6dd1de3df24a9",
+      "sha256": "65ab2668e22363e8ab7cf5dc84da9749edbb4d98025c548359423e17593993b6"
+    },
+    "src/App.tsx": {
+      "blob": "2852596776d8e0b759fba2e4d0cac0da84402fa3",
+      "sha256": "6ab543ff195407331fa0a41f39c1a8664541591a8cc93d700d265e704aa47fa4"
+    },
+    "src/WorkspaceHome.tsx": {
+      "blob": "ea3f227ba27a8c7a24cae135a9c7a881d97c63da",
+      "sha256": "33d52adb0a5c339f228fe5ab97e01df9373593ec0f6a8da26ae5ace3fc0ccb25"
+    },
+    "src/i18n.ts": {
+      "blob": "71ed55b1d84ea834c32e81fd843000bad67a1f26",
+      "sha256": "c42d35efbb746db78d94afb96fabb38906e077c656df4203dd953f3827aea6a2"
+    }
+  },
+  "fixture": {
+    "source": "src-tauri/src/saved_branch.rs:716-722",
+    "bytes": 1858,
+    "sha256": "9589c6192036992b8f9088ab402325909f3230fbbc9e2f99e6b0461bff556125",
+    "rows": 6,
+    "ordinary": [
+      [
+        "aaaa0001",
+        "user",
+        "shared"
+      ],
+      [
+        "aaaa0002",
+        "assistant",
+        "archived"
+      ],
+      [
+        "aaaa0003",
+        "assistant",
+        "current"
+      ],
+      [
+        "aaaa0005",
+        "user",
+        "after compaction"
+      ]
+    ],
+    "saved": [
+      [
+        "aaaa0001",
+        "user",
+        "shared"
+      ],
+      [
+        "aaaa0003",
+        "assistant",
+        "current"
+      ],
+      [
+        "aaaa0005",
+        "user",
+        "after compaction"
+      ]
+    ],
+    "scope": "Rebind only header cwd as JSON string of realpath synthetic directory; all six LF row boundaries and remaining bytes identical, record new per-OS fixture SHA."
+  },
+  "hostSha256": "c8a1abaaece6e67a1c960eb5a84ec6c338e1123c0b04db1233c930f2d0c229a9"
+}
