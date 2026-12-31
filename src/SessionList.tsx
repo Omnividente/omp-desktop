@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -26,6 +27,7 @@ import {
   buildSessionTree,
   filterSessionTree,
   flattenSessionTree,
+  normalizedPath,
   sessionGroupExpansionIds,
   tabMatchesSession,
 } from "./uiUtils"
@@ -39,6 +41,78 @@ const dateOptions = [
 ] as const satisfies readonly (readonly [SessionDatePeriod, Parameters<typeof t>[1]])[]
 
 const sessionItemKey = (item: FlattenedSessionTreeItem): string => item.session.id
+// The virtual archive uses fixed 55px rows plus 2px separation.
+const SESSION_ROW_HEIGHT = 57
+
+interface ReadingPositionOwner {
+  workspace: string | null
+  search: string
+  model: string | null
+  period: SessionDatePeriod | null
+  selectedSessionId: string | null
+  platform: string
+}
+
+type ReadingAnchor = Pick<
+  SessionSummary,
+  "filePath" | "id" | "cwd" | "createdAt" | "projectKey" | "source"
+>
+interface ReadingPosition {
+  owner: ReadingPositionOwner
+  anchor: ReadingAnchor
+  offset: number
+  firstDate: number | undefined
+  afterLastDate: number | undefined
+}
+
+function samePositionOwner(a: ReadingPositionOwner, b: ReadingPositionOwner) {
+  return (
+    a.workspace === b.workspace &&
+    a.search === b.search &&
+    a.model === b.model &&
+    a.period === b.period &&
+    a.selectedSessionId === b.selectedSessionId &&
+    a.platform === b.platform
+  )
+}
+
+function readingAnchor(session: SessionSummary): ReadingAnchor {
+  const { filePath, id, cwd, createdAt, projectKey, source } = session
+  return { filePath, id, cwd, createdAt, projectKey, source }
+}
+
+function sameReadingAnchor(a: ReadingAnchor, b: ReadingAnchor) {
+  return (
+    a.filePath === b.filePath &&
+    a.id === b.id &&
+    a.cwd === b.cwd &&
+    a.createdAt === b.createdAt &&
+    a.projectKey === b.projectKey &&
+    a.source === b.source
+  )
+}
+
+// React's row key is the ID; path aliases must also never select a different row.
+function uniqueReadingAnchor(sessions: SessionSummary[], anchor: ReadingAnchor, platform: string) {
+  const path = normalizedPath(anchor.filePath, platform)
+  let found = false
+  for (const session of sessions) {
+    if (session.id !== anchor.id && normalizedPath(session.filePath, platform) !== path) continue
+    if (found || !sameReadingAnchor(session, anchor)) return false
+    found = true
+  }
+  return found
+}
+
+function readingAnchorIndex(items: FlattenedSessionTreeItem[], anchor: ReadingAnchor) {
+  let index = -1
+  for (let i = 0; i < items.length; i++) {
+    if (!sameReadingAnchor(items[i].session, anchor)) continue
+    if (index >= 0) return -1
+    index = i
+  }
+  return index
+}
 
 export type NativePinLocateRequest = Pick<
   SessionSummary,
@@ -101,13 +175,50 @@ export function SessionList({
   }>({ workspace, period: null })
   const selectedPeriod = dateFilter.workspace === workspace ? dateFilter.period : null
   const selectedModel = modelFilter.workspace === workspace ? modelFilter.model : null
+  const positionOwner = useMemo<ReadingPositionOwner>(
+    () => ({
+      workspace,
+      search: props.search,
+      model: selectedModel,
+      period: selectedPeriod,
+      selectedSessionId: props.selectedSessionId,
+      platform: props.platform,
+    }),
+    [
+      workspace,
+      props.search,
+      selectedModel,
+      selectedPeriod,
+      props.selectedSessionId,
+      props.platform,
+    ],
+  )
+  const readingPosition = useRef<ReadingPosition | null>(null)
+  const rememberReadingPosition = useCallback((position: ReadingPosition | null) => {
+    readingPosition.current = position
+  }, [])
 
   useEffect(() => {
     setModelFilter({ workspace, model: null })
     setDateFilter({ workspace, period: null })
   }, [workspace])
 
-  // Keep the filter across an automatic hide without mounting the virtualized list.
+  // Validate committed hidden snapshots; an intervening owner/filter/selection
+  // change permanently discards the old position, even if the user returns to it.
+  useLayoutEffect(() => {
+    const saved = readingPosition.current
+    if (
+      saved &&
+      (revealed ||
+        props.nativePinLocate ||
+        !samePositionOwner(saved.owner, positionOwner) ||
+        !uniqueReadingAnchor(props.allSessions, saved.anchor, positionOwner.platform))
+    ) {
+      readingPosition.current = null
+    }
+  }, [revealed, props.nativePinLocate, positionOwner, props.allSessions])
+
+  // Keep the filter and a single reading anchor across hide without mounting the virtualized list.
   return revealed ? (
     <SessionListContent
       {...props}
@@ -115,6 +226,9 @@ export function SessionList({
       selectedPeriod={selectedPeriod}
       onDateFilterChange={(period) => setDateFilter({ workspace, period })}
       onModelFilterChange={(model) => setModelFilter({ workspace, model })}
+      positionOwner={positionOwner}
+      initialReadingPosition={readingPosition.current}
+      rememberReadingPosition={rememberReadingPosition}
     />
   ) : null
 }
@@ -162,13 +276,29 @@ function SessionListContent({
   onModelFilterChange,
   selectedPeriod,
   onDateFilterChange,
+  positionOwner,
+  initialReadingPosition,
+  rememberReadingPosition,
 }: SessionListProps & {
   selectedModel: string | null
   onModelFilterChange: (model: string | null) => void
   selectedPeriod: SessionDatePeriod | null
   onDateFilterChange: (period: SessionDatePeriod | null) => void
+  positionOwner: ReadingPositionOwner
+  initialReadingPosition: ReadingPosition | null
+  rememberReadingPosition: (position: ReadingPosition | null) => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
+  const initialPosition = useRef(initialReadingPosition)
+  const resetOwnerKey = useRef<string | null>(null)
+  const committedView = useRef<{
+    owner: ReadingPositionOwner
+    items: FlattenedSessionTreeItem[]
+    sessions: SessionSummary[]
+    firstDate: number | undefined
+    afterLastDate: number | undefined
+    pinPending: boolean
+  } | null>(null)
   const nativePinsButtonRef = useRef<HTMLButtonElement>(null)
   const nativePinScrollRef = useRef<{ request: NativePinLocateRequest; tries: number } | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -357,18 +487,93 @@ function SessionListContent({
     })
   }, [selectedSessionId, selectedWorkspacePath, sessionTree])
 
-  // Fixed archive row height: 55px plus 2px separation in WorkspaceNavigation.css.
   const { virtualItems, totalHeight, scrollToIndex } = useVirtualList(flattenedSessions, listRef, {
-    estimatedRowHeight: 57,
+    estimatedRowHeight: SESSION_ROW_HEIGHT,
     overscan: 8,
     getItemKey: sessionItemKey,
   })
   const lastVirtualItem = virtualItems.at(-1)
 
+  // Capture against the last committed rows and the actual DOM scrollTop, not
+  // the virtual window's asynchronously published scroll metric. No work on scroll
+  // beyond retaining the committed references; these disappear with the content.
+  useLayoutEffect(() => {
+    committedView.current = {
+      owner: positionOwner,
+      items: flattenedSessions,
+      sessions: allSessions,
+      firstDate,
+      afterLastDate,
+      pinPending: Boolean(nativePinLocate),
+    }
+  })
+  useLayoutEffect(() => {
+    const list = listRef.current
+    return () => {
+      const view = committedView.current
+      const top = list?.scrollTop ?? 0
+      if (
+        !view ||
+        !view.owner.workspace ||
+        view.pinPending ||
+        searchSelectionRef.current ||
+        !Number.isFinite(top) ||
+        top <= 0
+      ) {
+        rememberReadingPosition(null)
+        return
+      }
+      // Virtual offsets start after the scroll container's leading padding.
+      const paddingTop = list ? Number.parseFloat(getComputedStyle(list).paddingTop) || 0 : 0
+      const contentTop = top - paddingTop
+      if (contentTop < 0) {
+        rememberReadingPosition(null)
+        return
+      }
+      const index = Math.floor(contentTop / SESSION_ROW_HEIGHT)
+      const session = view.items[index]?.session
+      if (!session) {
+        rememberReadingPosition(null)
+        return
+      }
+      const anchor = readingAnchor(session)
+      rememberReadingPosition(
+        uniqueReadingAnchor(view.sessions, anchor, view.owner.platform)
+          ? {
+              owner: view.owner,
+              anchor,
+              offset: contentTop - index * SESSION_ROW_HEIGHT,
+              firstDate: view.firstDate,
+              afterLastDate: view.afterLastDate,
+            }
+          : null,
+      )
+    }
+  }, [rememberReadingPosition])
+
   // A new query starts at its first result. Polls must preserve scroll, and
   // clearing filters as part of a selection must preserve the reveal below.
   const resetResults = useEffectEvent(() => {
-    if (!searchSelectionRef.current && !nativePinLocate) scrollToIndex(0)
+    const key = JSON.stringify([search, selectedModel, selectedPeriod, selectedWorkspacePath])
+    if (resetOwnerKey.current === key) return
+    const saved = resetOwnerKey.current === null ? initialPosition.current : null
+    resetOwnerKey.current = key
+    initialPosition.current = null
+    if (searchSelectionRef.current || nativePinLocate) return
+    if (
+      saved &&
+      samePositionOwner(saved.owner, positionOwner) &&
+      saved.firstDate === firstDate &&
+      saved.afterLastDate === afterLastDate &&
+      uniqueReadingAnchor(allSessions, saved.anchor, platform)
+    ) {
+      const index = readingAnchorIndex(flattenedSessions, saved.anchor)
+      if (index >= 0) {
+        scrollToIndex(index, saved.offset)
+        return
+      }
+    }
+    scrollToIndex(0)
   })
   useLayoutEffect(() => {
     resetResults()
