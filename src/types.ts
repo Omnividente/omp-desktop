@@ -462,8 +462,22 @@ export interface OmpAccountLimitInfo {
 export interface OmpAccountRouteInfo {
   id: string
   label: string
-  status: "ready" | "limited" | "exhausted" | "unknown"
+  status: "ready" | "limited" | "exhausted" | "unavailable" | "unknown"
   routingEligible: boolean
+}
+
+/** Provider-reported purchased usage credits, not banked resets or currency. */
+export interface OmpAccountCreditsInfo {
+  balance: string | null
+  unit: "credits"
+  funding: "included" | "credits" | "blocked" | "unknown"
+  hasCredits?: boolean
+  unlimited?: boolean
+  overageLimitReached?: boolean
+  spendCapReached?: boolean
+  includedUsageAllowed?: boolean
+  /** A merged report timestamp cannot establish the age of its credit block. */
+  ageUnverified?: boolean
 }
 
 export interface OmpAccountUsageInfo {
@@ -475,10 +489,11 @@ export interface OmpAccountUsageInfo {
   routes: OmpAccountRouteInfo[]
   credentialType: "api_key" | "oauth" | "unknown"
   label: string
-  status: "ready" | "limited" | "exhausted" | "unknown" | "disabled"
+  status: "ready" | "limited" | "exhausted" | "unavailable" | "unknown" | "disabled"
   routingEligible: boolean
   routingEvidence: "reported" | "usage" | "unknown"
   limits: OmpAccountLimitInfo[]
+  credits?: OmpAccountCreditsInfo
   fetchedAt: number | null
 }
 
@@ -487,7 +502,15 @@ export interface OmpCredentialInfo {
   keyName: string | null
   source: "desktop" | "environment" | "command" | "models" | "omp"
   status:
-    "ready" | "configured" | "ok" | "limited" | "exhausted" | "auth-error" | "missing" | "disabled"
+    | "ready"
+    | "configured"
+    | "ok"
+    | "limited"
+    | "exhausted"
+    | "unavailable"
+    | "auth-error"
+    | "missing"
+    | "disabled"
   available: boolean
   modelCount: number
   custom: boolean

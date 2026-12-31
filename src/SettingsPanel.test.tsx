@@ -859,6 +859,434 @@ describe("SettingsPanel Save state", () => {
   }
 
   it.each(["ru", "en", "zh"] as const)(
+    "shows purchased credit reports without inventing payment or freshness (%s)",
+    async (language) => {
+      const now = Date.now()
+      const account = { ...ompConfig.accounts[0], provider: "openai-codex" }
+      const credits = { unit: "credits", balance: "62170.7214510000", funding: "credits" } as const
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        usageObservedAt: now,
+        accounts: [
+          { ...account, id: "exact", credits, fetchedAt: now - 60_000 },
+          {
+            ...account,
+            id: "zero",
+            credits: { ...credits, balance: "0", hasCredits: false, funding: "included" },
+            fetchedAt: now - 3_600_000,
+          },
+          {
+            ...account,
+            id: "unknown",
+            credits: { ...credits, balance: null, funding: "unknown" },
+            reporting: false,
+            limits: [],
+            fetchedAt: null,
+          },
+          {
+            ...account,
+            id: "unlimited",
+            credits: {
+              ...credits,
+              balance: "0.00123000",
+              unlimited: true,
+              overageLimitReached: true,
+              spendCapReached: true,
+              funding: "blocked",
+            },
+            fetchedAt: now + 60_000,
+          },
+          {
+            ...account,
+            id: "unlimited-no-balance",
+            credits: { ...credits, balance: null, unlimited: true, funding: "unknown" },
+            fetchedAt: now,
+          },
+          {
+            ...account,
+            id: "long-decimal",
+            credits: { ...credits, balance: "9".repeat(128), funding: "included" },
+            fetchedAt: now,
+          },
+          {
+            ...account,
+            id: "holds",
+            credits: {
+              ...credits,
+              balance: null,
+              funding: "blocked",
+              hasCredits: true,
+              spendCapReached: true,
+            },
+            fetchedAt: now,
+          },
+          {
+            ...account,
+            id: "none",
+            credits: {
+              ...credits,
+              balance: null,
+              funding: "credits",
+              hasCredits: false,
+              spendCapReached: false,
+            },
+            fetchedAt: now,
+          },
+          {
+            ...account,
+            id: "one",
+            credits: { ...credits, balance: "1", funding: "included" },
+            fetchedAt: now,
+          },
+          { ...account, id: "old-runtime", credits: undefined },
+          { ...account, id: "other", provider: "sub2api", credits },
+          { ...account, id: "api-key", credentialType: "api_key", credits },
+          {
+            ...account,
+            id: "invalid-unit",
+            credits: { ...credits, unit: "usd" } as unknown as typeof credits,
+          },
+          {
+            ...account,
+            id: "invalid-funding",
+            credits: { ...credits, funding: "unsupported" } as unknown as typeof credits,
+          },
+        ],
+      }
+      loadOmpConfigMock.mockResolvedValue(snapshot)
+      await renderRuntime(runtime, { ...settings, language })
+      openProviders()
+      const card = (id: string) =>
+        container.querySelector<HTMLDetailsElement>(`[data-testid="provider-account-${id}"]`)!
+      const details = (id: string) => {
+        const node = card(id)
+        expect(node.open).toBe(false)
+        act(() => node.querySelector("summary")!.click())
+        expect(node.open).toBe(true)
+        const region = node.querySelector<HTMLElement>(".provider-account-credits")!
+        expect(region).not.toBeNull()
+        expect(region.getAttribute("aria-label")).toBe(t(language, "accountCreditsTitle"))
+        expect(region.querySelector("dl")).not.toBeNull()
+        expect(region.querySelector("button, a, input")).toBeNull()
+        return region
+      }
+      const exact = details("exact")
+      expect(exact.querySelector("dd")?.textContent).toBe("62170.7214510000")
+      expect(exact.textContent).toContain(t(language, "accountCreditsFundingCredits"))
+      expect(exact.textContent).not.toContain(t(language, "accountCreditsAgeOld"))
+      expect(exact.textContent).not.toContain(t(language, "accountCreditsAgeUnknown"))
+      const zero = details("zero")
+      expect(zero.querySelector("dd")?.textContent).toBe("0")
+      expect(zero.textContent).toContain(t(language, "accountCreditsFundingIncluded"))
+      expect(zero.textContent).toContain(t(language, "accountCreditsAgeOld"))
+      const unknown = details("unknown")
+      expect(unknown.textContent).toContain(t(language, "accountCreditsBalanceUnknown"))
+      expect(unknown.textContent).toContain(t(language, "accountCreditsFundingUnknown"))
+      expect(unknown.textContent).toContain(t(language, "accountCreditsAgeUnknown"))
+      const unlimited = details("unlimited")
+      expect(unlimited.querySelector("dd")?.textContent).toBe("0.00123000")
+      expect(unlimited.textContent).toContain(t(language, "accountCreditsUnlimited"))
+      expect(unlimited.textContent).toContain(t(language, "accountCreditsFundingBlocked"))
+      expect(unlimited.textContent).toContain(t(language, "accountCreditsOverageCap"))
+      expect(unlimited.textContent).toContain(t(language, "accountCreditsSpendCap"))
+      expect(unlimited.textContent).toContain(t(language, "accountCreditsAgeUnknown"))
+      const unlimitedWithoutBalance = details("unlimited-no-balance")
+      expect(unlimitedWithoutBalance.querySelector("dd")?.textContent).toBe(
+        t(language, "accountCreditsBalanceUnknown"),
+      )
+      expect(unlimitedWithoutBalance.textContent).toContain(t(language, "accountCreditsUnlimited"))
+      expect(exact.querySelector("dt")?.textContent).toBe(t(language, "accountCreditsBalance"))
+      expect(details("long-decimal").querySelector("dd")?.textContent).toBe("9".repeat(128))
+      expect(details("one").querySelector("dd")?.textContent).toBe("1")
+      const possession = {
+        ru: ["Наличие кредитов по отчёту", "Есть", "Нет"],
+        en: ["Credit possession in report", "Present", "Absent"],
+        zh: ["报告中的额度持有情况", "有", "无"],
+      }[language]
+      const holds = details("holds")
+      expect(holds.querySelector("dd")?.textContent).toBe(
+        t(language, "accountCreditsBalanceUnknown"),
+      )
+      expect(holds.textContent).toContain(t(language, "accountCreditsFundingBlocked"))
+      expect(holds.textContent).toContain(t(language, "accountCreditsSpendCap"))
+      expect(
+        Array.from(holds.querySelectorAll("dt")).find((dt) => dt.textContent === possession[0])
+          ?.nextElementSibling?.textContent,
+      ).toBe(possession[1])
+      const none = details("none")
+      expect(none.querySelector("dd")?.textContent).toBe(
+        t(language, "accountCreditsBalanceUnknown"),
+      )
+      expect(none.textContent).toContain(t(language, "accountCreditsFundingCredits"))
+      expect(
+        Array.from(none.querySelectorAll("dt")).find((dt) => dt.textContent === possession[0])
+          ?.nextElementSibling?.textContent,
+      ).toBe(possession[2])
+      for (const id of ["old-runtime", "other", "api-key", "invalid-unit", "invalid-funding"]) {
+        expect(card(id).querySelector(".provider-account-credits")).toBeNull()
+      }
+      expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+      expect(snapshot.accounts[0].credits?.balance).toBe("62170.7214510000")
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
+    "labels Stencil availability as chat-only while keeping media limits (%s)",
+    async (language) => {
+      const account = ompConfig.accounts[0]
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        accounts: [
+          {
+            ...account,
+            id: "stencil-split",
+            provider: "stencil",
+            routes: [
+              { id: "stencil:chat", label: "omp pass", status: "ready", routingEligible: true },
+            ],
+            limits: [
+              {
+                ...account.limits[0],
+                id: "stencil:5h",
+                label: "omp pass",
+                usedPercent: 10,
+                status: "ok",
+              },
+              {
+                ...account.limits[0],
+                id: "stencil:7d",
+                label: "omp pass",
+                usedPercent: 20,
+                status: "ok",
+              },
+              {
+                ...account.limits[0],
+                id: "stencil:30d",
+                label: "omp pass media",
+                windowLabel: "30 Day",
+                usedPercent: 100,
+                status: "exhausted",
+              },
+            ],
+          },
+          { ...account, id: "other", provider: "openai-codex" },
+          {
+            ...account,
+            id: "legacy-stencil",
+            provider: "stencil",
+            routes: [{ id: "general", label: "Usage", status: "ready", routingEligible: true }],
+          },
+        ],
+      }
+      loadOmpConfigMock.mockResolvedValue(snapshot)
+      await renderRuntime(runtime, { ...settings, language })
+      openProviders()
+      const card = (id: string) =>
+        container.querySelector<HTMLDetailsElement>(`[data-testid="provider-account-${id}"]`)!
+      const labels = {
+        ru: ["оценка для чата", "лимиты позволяют запросы чата", "чат"],
+        en: ["chat estimate", "usage limits allow chat requests", "chat"],
+        zh: ["聊天可用性估算", "上限允许聊天请求", "聊天"],
+      }[language]
+      const split = card("stencil-split")
+      act(() => split.querySelector("summary")!.click())
+      expect(split.querySelector("summary .credential-status")?.textContent).toBe(labels[0])
+      expect(split.querySelector(".provider-account-health .is-eligible")?.textContent).toBe(
+        labels[1],
+      )
+      expect(split.querySelector(".provider-account-route")?.textContent).toBe(
+        `omp pass · ${labels[2]}: ${t(language, "accountStatusReady")}`,
+      )
+      expect(split.querySelectorAll('[role="meter"]')).toHaveLength(3)
+      expect(split.textContent).toContain("omp pass media · 30 Day")
+      expect(split.querySelector('[role="meter"][aria-valuenow="100"]')).not.toBeNull()
+      for (const id of ["other", "legacy-stencil"]) {
+        expect(card(id).querySelector("summary .credential-status")?.textContent).toBe(
+          t(language, "accountStatusLimited"),
+        )
+        expect(card(id).querySelector(".provider-account-health .is-eligible")?.textContent).toBe(
+          t(language, "accountRoutingAllowedByLimits"),
+        )
+      }
+      expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
+    "shows non-quota refusal and merged credit freshness without inventing exhaustion (%s)",
+    async (language) => {
+      const now = Date.now()
+      const account = ompConfig.accounts[0]
+      const denied: (typeof ompConfig.accounts)[number] = {
+        ...account,
+        id: "denied",
+        status: "unavailable",
+        routingEligible: false,
+        routes: [
+          { id: "counter:openai", label: "OpenAI", status: "unavailable", routingEligible: false },
+        ],
+        credits: { unit: "credits", balance: "12", funding: "blocked", hasCredits: true },
+        limits: [{ ...account.limits[0], usedPercent: 20, status: "ok", windowLabel: "5h" }],
+        fetchedAt: now,
+      }
+      const model = {
+        provider: "openai-codex",
+        id: "gpt-fixture",
+        selector: "openai-codex/gpt-fixture",
+        name: "Ordinary fixture",
+        available: false,
+        status: "unavailable",
+        detail: null,
+        thinking: [],
+      }
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        usageObservedAt: now,
+        models: [model],
+        roles: [
+          {
+            role: "default",
+            selector: model.selector,
+            model,
+            available: false,
+            status: model.status,
+            detail: null,
+          },
+        ],
+        credentials: [
+          ...ompConfig.credentials,
+          {
+            ...ompConfig.credentials[1],
+            provider: "openai-codex",
+            available: false,
+            status: "unavailable",
+          },
+        ],
+        accounts: [
+          denied,
+          {
+            ...denied,
+            id: "partial",
+            status: "limited",
+            routingEligible: true,
+            routes: [
+              ...denied.routes,
+              {
+                id: "counter:openai-spark",
+                label: "Spark",
+                status: "ready",
+                routingEligible: true,
+              },
+            ],
+          },
+          {
+            ...account,
+            id: "merged",
+            fetchedAt: now,
+            credits: {
+              unit: "credits",
+              balance: "0.00123000",
+              funding: "unknown",
+              ageUnverified: true,
+            },
+          },
+          {
+            ...account,
+            id: "quota",
+            provider: "anthropic",
+            status: "exhausted",
+            routingEligible: false,
+            routes: [
+              {
+                id: "counter:anthropic",
+                label: "Anthropic",
+                status: "exhausted",
+                routingEligible: false,
+              },
+            ],
+            limits: [{ ...account.limits[0], status: "exhausted", usedPercent: 100 }],
+          },
+        ],
+      }
+      loadOmpConfigMock.mockResolvedValue(snapshot)
+      await renderRuntime(runtime, { ...settings, language })
+      openProviders()
+      const card = (id: string) =>
+        container.querySelector<HTMLDetailsElement>(`[data-testid="provider-account-${id}"]`)!
+      const labels = {
+        ru: [
+          "недоступен по отчёту",
+          "маршрутизация недоступна по отчёту",
+          "есть недоступные маршруты",
+          "недоступна по отчёту",
+        ],
+        en: [
+          "unavailable in report",
+          "routing unavailable in report",
+          "some routes unavailable",
+          "unavailable in report",
+        ],
+        zh: ["报告显示不可用", "报告显示路由不可用", "部分路由不可用", "报告显示不可用"],
+      }[language]
+      const unavailable = card("denied")
+      act(() => unavailable.querySelector("summary")!.click())
+      expect(unavailable.querySelector("summary .credential-status")?.textContent).toBe(labels[0])
+      expect(
+        unavailable.querySelector(".provider-account-health .is-ineligible")?.textContent,
+      ).toBe(labels[1])
+      expect(unavailable.querySelector(".provider-account-route")?.textContent).toBe(
+        `OpenAI: ${labels[0]}`,
+      )
+      expect(unavailable.textContent).not.toContain(t(language, "accountStatusExhausted"))
+      expect(unavailable.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("20")
+      expect(unavailable.querySelector(".provider-account-limit strong")?.textContent).toBe(
+        `20% · 80% ${t(language, "accountRemaining")}`,
+      )
+      expect(unavailable.textContent).toContain("5h")
+      expect(card("partial").querySelector("summary .credential-status")?.textContent).toBe(
+        labels[2],
+      )
+      expect(card("quota").querySelector("summary .credential-status")?.textContent).toBe(
+        t(language, "accountStatusExhausted"),
+      )
+
+      const merged = card("merged")
+      act(() => merged.querySelector("summary")!.click())
+      expect(merged.querySelector("summary .provider-account-usage-age")).toBeNull()
+      const creditRegion = merged.querySelector(".provider-account-credits")!
+      expect(creditRegion.querySelector("dd")?.textContent).toBe("0.00123000")
+      expect(creditRegion.textContent).toContain(t(language, "accountCreditsFundingUnknown"))
+      expect(creditRegion.textContent).toContain(t(language, "accountCreditsAgeUnknown"))
+      expect(creditRegion.textContent).not.toContain(t(language, "accountCreditsAgeOld"))
+
+      const credential = [...container.querySelectorAll(".provider-credential")].find(
+        (row) =>
+          row.querySelector(".provider-credential-main strong")?.textContent === "openai-codex",
+      )!
+      expect(credential.querySelector(".credential-status")?.textContent).toBe(labels[3])
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
+      expect(container.querySelector(".role-status.is-unavailable")?.textContent).toBe(labels[3])
+      expect(container.querySelector(".model-picker-status.is-unavailable")?.textContent).toBe(
+        labels[3],
+      )
+      expect(container.querySelector(".role-health.is-unavailable")?.textContent).not.toBe(
+        t(language, "statusHelpExhausted"),
+      )
+      act(() => container.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click())
+      expect(
+        container.querySelector(".model-picker-option-status.is-unavailable")?.textContent,
+      ).toBe(labels[3])
+      expect(loadOmpConfigMock).toHaveBeenCalledTimes(1)
+      expect(refreshOmpConfigMock).not.toHaveBeenCalled()
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
     "shows fractionless limit warnings without inventing usage in %s",
     async (language) => {
       const account = ompConfig.accounts[0]
