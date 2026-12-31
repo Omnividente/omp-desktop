@@ -1,0 +1,194 @@
+# Exact #656 old witness carrier, Ubuntu only; never merge. One date-route change.
+name: One-shot project search calibrated date
+on:
+  push:
+    branches: [dot/proof-project-message-search-date-once]
+    paths: ['.github/workflows/native-project-message-search-date-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-project-message-search-date-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-project-message-search-date-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '83148a7774c32e6b07948873b9f2d62e20135117' && github.event.after == github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      SOURCE_SHA: '447b5b2005c5dcfe9e28ed4c18eb48d8d24c21c6'
+      SOURCE_TREE: '0e6f240595c5d73b24c101bd99c46a1a451c68c6'
+      SOURCE_BASE: 'def0fd4b348190a921c8dea6d5432d6285808a81'
+      MATRIX_OS: ubuntu-24.04
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Admit exact old witness, date-only staging and exact product checkout
+        id: admit
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'DATE_CARRIER_SHA256'
+          7dbc9cf49c7d9ddd8229532b8426e4cb774499628300c5aa88e9f34a5e81aafc  .github/scripts/native-smoke/project-search-date-once/prepare.mjs
+          19ed9f8b28f2c40bcda09762c0ffd1f4ddb78a433ed174028a3812edcd142537  .github/scripts/native-smoke/project-search-date-once/date-route.mjs
+          9fcfed444b667f7c69ac5a91415b4d9698975c314fda7f3cc98433bb6e32d981  .github/scripts/native-smoke/project-search-date-once/date-route.test.mjs
+          DATE_CARRIER_SHA256
+          node .github/scripts/native-smoke/project-search-date-once/prepare.mjs --stage
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git -C product show -s --format=%P HEAD)" = "$SOURCE_BASE"
+          test -z "$(git -C product status --porcelain --untracked-files=all)"
+      - name: Original pure contract and new date controls
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'DATE_CARRIER_SHA256'
+          7dbc9cf49c7d9ddd8229532b8426e4cb774499628300c5aa88e9f34a5e81aafc  .github/scripts/native-smoke/project-search-date-once/prepare.mjs
+          19ed9f8b28f2c40bcda09762c0ffd1f4ddb78a433ed174028a3812edcd142537  .github/scripts/native-smoke/project-search-date-once/date-route.mjs
+          9fcfed444b667f7c69ac5a91415b4d9698975c314fda7f3cc98433bb6e32d981  .github/scripts/native-smoke/project-search-date-once/date-route.test.mjs
+          DATE_CARRIER_SHA256
+          node .github/scripts/native-smoke/project-search-date-once/prepare.mjs --verify
+          for script in "$RUNNER_TEMP/project-search-date-carrier/native-smoke/project-search/"*.mjs; do node --check "$script"; done
+          node --test "$RUNNER_TEMP/project-search-date-carrier/native-smoke/project-search/"*.test.mjs
+      - name: Install same hosted WebKitGTK and X11 tools; exact prior engine only
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = '2.52.6-0ubuntu0.24.04.2'
+          test "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" = '2.52.6-0ubuntu0.24.04.2'
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 36
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Re-pin prior witness, carrier staging and exact product before native exercise
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'DATE_CARRIER_SHA256'
+          7dbc9cf49c7d9ddd8229532b8426e4cb774499628300c5aa88e9f34a5e81aafc  .github/scripts/native-smoke/project-search-date-once/prepare.mjs
+          19ed9f8b28f2c40bcda09762c0ffd1f4ddb78a433ed174028a3812edcd142537  .github/scripts/native-smoke/project-search-date-once/date-route.mjs
+          9fcfed444b667f7c69ac5a91415b4d9698975c314fda7f3cc98433bb6e32d981  .github/scripts/native-smoke/project-search-date-once/date-route.test.mjs
+          DATE_CARRIER_SHA256
+          node .github/scripts/native-smoke/project-search-date-once/prepare.mjs --verify
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=all)"
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = '2.52.6-0ubuntu0.24.04.2'
+          test "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" = '2.52.6-0ubuntu0.24.04.2'
+      - name: Actual Linux reader in isolated loopback-only native display
+        id: exercise_linux
+        shell: bash
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            MATRIX_OS="$MATRIX_OS" GITHUB_JOB="$GITHUB_JOB" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            SOURCE_SHA="$SOURCE_SHA" SOURCE_TREE="$SOURCE_TREE" SOURCE_BASE="$SOURCE_BASE" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            umask 077
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node "$RUNNER_TEMP/project-search-date-carrier/native-smoke/project-search/run.mjs"
+          '
+      - name: Verify the actual same-run focused and post-blur segmented date proof
+        id: date_validate
+        if: ${{ always() && steps.admit.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'DATE_CARRIER_SHA256'
+          7dbc9cf49c7d9ddd8229532b8426e4cb774499628300c5aa88e9f34a5e81aafc  .github/scripts/native-smoke/project-search-date-once/prepare.mjs
+          19ed9f8b28f2c40bcda09762c0ffd1f4ddb78a433ed174028a3812edcd142537  .github/scripts/native-smoke/project-search-date-once/date-route.mjs
+          9fcfed444b667f7c69ac5a91415b4d9698975c314fda7f3cc98433bb6e32d981  .github/scripts/native-smoke/project-search-date-once/date-route.test.mjs
+          DATE_CARRIER_SHA256
+          node .github/scripts/native-smoke/project-search-date-once/prepare.mjs --verify
+          node "$RUNNER_TEMP/project-search-date-carrier/native-smoke/project-search/date-route.mjs" --validate-date
+      - name: Verify original exact receipt, six app PNGs and immutable product
+        id: validate
+        if: ${{ always() && steps.admit.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'DATE_CARRIER_SHA256'
+          7dbc9cf49c7d9ddd8229532b8426e4cb774499628300c5aa88e9f34a5e81aafc  .github/scripts/native-smoke/project-search-date-once/prepare.mjs
+          19ed9f8b28f2c40bcda09762c0ffd1f4ddb78a433ed174028a3812edcd142537  .github/scripts/native-smoke/project-search-date-once/date-route.mjs
+          9fcfed444b667f7c69ac5a91415b4d9698975c314fda7f3cc98433bb6e32d981  .github/scripts/native-smoke/project-search-date-once/date-route.test.mjs
+          DATE_CARRIER_SHA256
+          node .github/scripts/native-smoke/project-search-date-once/prepare.mjs --verify
+          node "$RUNNER_TEMP/project-search-date-carrier/native-smoke/project-search/validate.mjs"
+      - name: Admit bounded safe publication separately from native PASS
+        id: publish
+        if: ${{ always() && steps.admit.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 3
+        env:
+          EXERCISE_LINUX: ${{ steps.exercise_linux.outcome }}
+          VALIDATION_OUTCOME: ${{ steps.validate.outcome }}
+          CHECKED_RECEIPT_SHA256: ${{ steps.validate.outputs.receipt_sha256 }}
+          DATE_OUTCOME: ${{ steps.date_validate.outcome }}
+          CHECKED_DATE_SHA256: ${{ steps.date_validate.outputs.date_sha256 }}
+          CHECKED_DATE_RESULT_SHA256: ${{ steps.date_validate.outputs.date_result_sha256 }}
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'DATE_CARRIER_SHA256'
+          7dbc9cf49c7d9ddd8229532b8426e4cb774499628300c5aa88e9f34a5e81aafc  .github/scripts/native-smoke/project-search-date-once/prepare.mjs
+          19ed9f8b28f2c40bcda09762c0ffd1f4ddb78a433ed174028a3812edcd142537  .github/scripts/native-smoke/project-search-date-once/date-route.mjs
+          9fcfed444b667f7c69ac5a91415b4d9698975c314fda7f3cc98433bb6e32d981  .github/scripts/native-smoke/project-search-date-once/date-route.test.mjs
+          DATE_CARRIER_SHA256
+          node .github/scripts/native-smoke/project-search-date-once/prepare.mjs --verify
+          node "$RUNNER_TEMP/project-search-date-carrier/native-smoke/project-search/publish.mjs"
+      - name: Retain only safely staged bounded structured result, date proof and app PNGs
+        if: ${{ always() && steps.publish.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: project-search-date-native-ubuntu-24.04-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/project-search-publication/result.json
+            ${{ runner.temp }}/project-search-publication/publication.json
+            ${{ runner.temp }}/project-search-publication/date-proof.json
+            ${{ runner.temp }}/project-search-publication/batch40.png
+            ${{ runner.temp }}/project-search-publication/reader20.png
+            ${{ runner.temp }}/project-search-publication/back20.png
+            ${{ runner.temp }}/project-search-publication/reader11.png
+            ${{ runner.temp }}/project-search-publication/batch45.png
+            ${{ runner.temp }}/project-search-publication/fresh.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
