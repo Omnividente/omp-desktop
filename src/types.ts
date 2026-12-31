@@ -224,6 +224,7 @@ export interface SessionTranscript {
   entries: TranscriptEntry[]
   ompLabels?: { items: Array<{ entryId: string; label: string }>; limited: boolean }
   sourceIdentityVerified?: boolean
+  legacySavedBranchReadable?: boolean
   updatedAt: number
   truncated: boolean
   malformedRecords: number

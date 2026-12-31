@@ -65,7 +65,7 @@ function sourceForBranch(snapshot: SessionTranscript): SessionSummary | null {
   return snapshot.session.source === "omp" &&
     !snapshot.truncated &&
     !snapshot.incompleteLastRecord &&
-    !snapshot.malformedRecords &&
+    (!snapshot.malformedRecords || snapshot.legacySavedBranchReadable === true) &&
     snapshot.entries.length &&
     snapshot.session.createdAt
     ? snapshot.session
