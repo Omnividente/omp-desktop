@@ -9,8 +9,8 @@ use crate::{
         apply_handoff_title_pins, apply_session_primary_provider_pin, apply_session_title_pin,
         atomic_write_private_file, canonical_project_path, encode_session_dir_name,
         harden_private_directory, is_fallback_return, model_fallback_flag, parse_session, path_key,
-        selector_role, session_title_fallback_from_line, transfer_session_primary_provider_pin,
-        validated_session_file,
+        read_resume_project_key_from_file, selector_role, session_title_fallback_from_line,
+        transfer_session_primary_provider_pin, validated_session_file,
     },
     settings::{
         ensure_primary_provider_pin_overlay, ensure_proxy_provider_overlay, resolve_omp,
@@ -1700,6 +1700,20 @@ pub async fn capture_saved_work_tab_stamps(
     .await
 }
 
+fn validated_ordinary_resume_file(
+    path: &Path,
+    cwd: &str,
+) -> Result<(fs::File, fs::Metadata), String> {
+    let (mut file, metadata) = open_reopen_regular_file(path)
+        .ok_or_else(|| format!("Не удалось открыть файл сессии: {}", path.display()))?;
+    let project_key = read_resume_project_key_from_file(path, &mut file)?
+        .ok_or_else(|| format!("В файле нет session header: {}", path.display()))?;
+    if project_key != path_key(cwd) {
+        return Err("Сессия принадлежит другой папке проекта".to_owned());
+    }
+    Ok((file, metadata))
+}
+
 fn validated_resume_path(
     path: &str,
     session_root: &Path,
@@ -1716,11 +1730,7 @@ fn validated_resume_path(
     if let Some(identity) = identity {
         check_reopen_header(&path, identity, cwd)?;
     } else {
-        let session = parse_session(&path)?
-            .ok_or_else(|| format!("В файле нет session header: {}", path.display()))?;
-        if session.project_key != path_key(cwd) {
-            return Err("Сессия принадлежит другой папке проекта".to_owned());
-        }
+        drop(validated_ordinary_resume_file(&path, cwd)?);
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1832,6 +1842,7 @@ fn start_terminal_blocking(
         &omp.executable,
         &settings.provider_env,
         cwd,
+        &session_root,
         resume_path,
         request.resume_path.as_deref(),
         args,
@@ -1974,6 +1985,7 @@ fn set_terminal_primary_provider_pin_blocking(
             &omp.executable,
             &settings.provider_env,
             cwd.clone(),
+            &session_root,
             Some(resume_path.clone()),
             renderer_resume_path.as_deref(),
             args,
@@ -3538,6 +3550,48 @@ fn effort_renderer_path_for_launch(
     verified.map(|canonical| requested.unwrap_or(canonical).to_owned())
 }
 
+fn checked_ordinary_resume_lease_path(
+    path: &str,
+    session_root: &Path,
+    lease: &SessionLease,
+) -> Result<PathBuf, String> {
+    let current = validated_session_file(path, session_root)?;
+    if current != Path::new(path) || !lease.owns_path(&current) {
+        return Err("[session_lease_failed] Lease не соответствует сессии для запуска".to_owned());
+    }
+    Ok(current)
+}
+
+fn resume_origin_after_lease(
+    resume_path: Option<&str>,
+    session_root: &Path,
+    resume_identity: Option<&ResumeIdentity>,
+    cwd: &str,
+    session_lease: Option<&SessionLease>,
+) -> Result<Option<String>, String> {
+    let saved_work_origin = if let Some(identity) = resume_identity {
+        let path = resume_path.ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
+        let path = Path::new(path);
+        let stamp =
+            checked_reopen_header_stamp(path, identity, cwd, identity.file_stamp.is_some())?;
+        stamp.or_else(|| read_saved_work_file_stamp(path))
+    } else if let Some(lease) = session_lease {
+        let path = resume_path.ok_or_else(|| {
+            "[session_lease_failed] Отсутствует путь сессии для запуска".to_owned()
+        })?;
+        let current = checked_ordinary_resume_lease_path(path, session_root, lease)?;
+        // Re-read the current journal only after the exact cooperative lease
+        // is held, before command / PTY creation. The earlier guard is not
+        // authority for a replacement that occurred while waiting to launch.
+        let (file, metadata) = validated_ordinary_resume_file(&current, cwd)?;
+        checked_ordinary_resume_lease_path(path, session_root, lease)?;
+        saved_work_file_stamp(&file, &metadata)
+    } else {
+        None
+    };
+    Ok(saved_work_origin)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_terminal_process(
     app: &AppHandle,
@@ -3545,6 +3599,7 @@ fn spawn_terminal_process(
     executable: &str,
     provider_env: &HashMap<String, String>,
     cwd: String,
+    session_root: &Path,
     resume_path: Option<String>,
     renderer_resume_path: Option<&str>,
     args: Vec<String>,
@@ -3576,21 +3631,13 @@ fn spawn_terminal_process(
     } else {
         None
     };
-    let saved_work_origin = if let Some(identity) = resume_identity {
-        let path = resume_path
-            .as_deref()
-            .ok_or_else(|| REOPEN_SESSION_UNAVAILABLE.to_owned())?;
-        let path = Path::new(path);
-        let stamp =
-            checked_reopen_header_stamp(path, identity, &cwd, identity.file_stamp.is_some())?;
-        stamp.or_else(|| read_saved_work_file_stamp(path))
-    } else if session_lease.is_some() {
-        resume_path
-            .as_deref()
-            .and_then(|path| read_saved_work_file_stamp(Path::new(path)))
-    } else {
-        None
-    };
+    let saved_work_origin = resume_origin_after_lease(
+        resume_path.as_deref(),
+        session_root,
+        resume_identity,
+        &cwd,
+        session_lease.as_ref(),
+    )?;
     let mut command = build_omp_command(executable, &cwd, &terminal_id, provider_env, &args);
     // Select the control path by capability, not by whether setup succeeded.
     let bridge_required = restartable && bridge_supported;
@@ -12662,6 +12709,329 @@ mod tests {
                 .confirmed_exit
         );
         assert!(lock_processes(&state).get(id).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_resume_uses_current_alias_project_without_index_change() {
+        use std::os::unix::fs::symlink;
+
+        let _guard = crate::sessions::lock_session_cache_for_test();
+        let _names = crate::sessions::IsolatedCodexThreadNames::new();
+        let root = tempfile::tempdir().unwrap();
+        let session_root = root.path().join("sessions");
+        let project_a = root.path().join("project-a");
+        let project_b = root.path().join("project-b");
+        let alias = root.path().join("alias");
+        for directory in [&session_root, &project_a, &project_b] {
+            fs::create_dir(directory).unwrap();
+        }
+        symlink(&project_a, &alias).unwrap();
+        let internal = session_root.join("session.jsonl");
+        let timestamp = "2026-11-29T15:00:00.000Z";
+        let header = serde_json::json!({
+            "type":"session", "version":3, "id":"resume-alias", "timestamp":timestamp, "cwd":alias
+        });
+        let original = format!("{header}\n");
+        fs::write(&internal, &original).unwrap();
+        let path = internal.to_str().unwrap();
+        let a = project_a.to_str().unwrap();
+        let b = project_b.to_str().unwrap();
+        let identity = super::ResumeIdentity {
+            id: "resume-alias".to_owned(),
+            cwd: alias.to_str().unwrap().to_owned(),
+            created_at: timestamp.to_owned(),
+            copy_write_nonce: None,
+            file_stamp: None,
+        };
+        let stamp = fs::metadata(&internal).unwrap();
+        assert!(validated_resume_path(path, &session_root, a, None).is_ok());
+        assert!(validated_resume_path(path, &session_root, b, None).is_err());
+        assert!(validated_resume_path(path, &session_root, a, Some(&identity)).is_ok());
+        fs::remove_file(&alias).unwrap();
+        symlink(&project_b, &alias).unwrap();
+        let unchanged = fs::metadata(&internal).unwrap();
+        assert_eq!(unchanged.modified().unwrap(), stamp.modified().unwrap());
+        assert_eq!(unchanged.len(), stamp.len());
+        // The separate exact-identity route must keep its fresh-header guard.
+        assert!(validated_resume_path(path, &session_root, b, Some(&identity)).is_ok());
+        assert!(validated_resume_path(path, &session_root, a, Some(&identity)).is_err());
+        let altered = super::ResumeIdentity {
+            cwd: format!("{}/", alias.display()),
+            ..identity
+        };
+        assert!(validated_resume_path(path, &session_root, b, Some(&altered)).is_err());
+        let resumed = validated_resume_path(path, &session_root, b, None);
+        assert!(
+            resumed.is_ok(),
+            "ordinary resume should follow the current literal cwd: {resumed:?}"
+        );
+        assert!(validated_resume_path(path, &session_root, a, None).is_err());
+        assert_eq!(fs::read(&internal).unwrap(), original.as_bytes());
+        let unchanged = fs::metadata(&internal).unwrap();
+        assert_eq!(unchanged.modified().unwrap(), stamp.modified().unwrap());
+        assert_eq!(unchanged.len(), stamp.len());
+    }
+
+    #[cfg(unix)]
+    fn replace_resume_fixture_with_same_stamp(path: &Path, replacement: &[u8]) {
+        let before = fs::metadata(path).unwrap();
+        assert_eq!(before.len(), replacement.len() as u64);
+        let stage = path.with_extension("replacement");
+        fs::write(&stage, replacement).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&stage)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(before.modified().unwrap()))
+            .unwrap();
+        fs::rename(&stage, path).unwrap();
+        let now = fs::metadata(path).unwrap();
+        assert_eq!(now.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(now.len(), before.len());
+        assert_eq!(fs::read(path).unwrap(), replacement);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_resume_rejects_same_stamp_replacement_after_alias_retarget() {
+        use std::os::unix::fs::symlink;
+
+        let _guard = crate::sessions::lock_session_cache_for_test();
+        let _names = crate::sessions::IsolatedCodexThreadNames::new();
+        let root = tempfile::tempdir().unwrap();
+        let session_root = root.path().join("sessions");
+        let project_a = root.path().join("alpha");
+        let project_b = root.path().join("bravo");
+        let project_c = root.path().join("wrong");
+        let alias = root.path().join("alias");
+        for directory in [&session_root, &project_a, &project_b, &project_c] {
+            fs::create_dir(directory).unwrap();
+        }
+        symlink(&project_a, &alias).unwrap();
+        let path = session_root.join("session.jsonl");
+        let timestamp = "2026-11-29T15:00:00.000Z";
+        let record = |id: &str, cwd: &Path| {
+            let header = serde_json::json!({
+                "type":"session", "version":3, "id":id, "timestamp":timestamp, "cwd":cwd
+            });
+            format!("{header}\n")
+        };
+        let original = record("old", &alias);
+        let replacement = record("new", &project_c);
+        fs::write(&path, &original).unwrap();
+        let stamp = fs::metadata(&path).unwrap();
+        let p = path.to_str().unwrap();
+        let a = project_a.to_str().unwrap();
+        let b = project_b.to_str().unwrap();
+        let c = project_c.to_str().unwrap();
+        assert!(validated_resume_path(p, &session_root, a, None).is_ok());
+        // Ensure the same parsed header remains in the summary cache even
+        // after R2 moves the ordinary resume guard off the cache.
+        let warm = super::parse_session(&path).unwrap().unwrap();
+        assert_eq!(warm.id, "old");
+        assert_eq!(warm.project_key, super::path_key(a));
+        fs::remove_file(&alias).unwrap();
+        symlink(&project_b, &alias).unwrap();
+        replace_resume_fixture_with_same_stamp(&path, replacement.as_bytes());
+        let stale = super::parse_session(&path).unwrap().unwrap();
+        assert_eq!(stale.id, "old");
+        assert_eq!(stale.project_key, super::path_key(b));
+        let identity = super::ResumeIdentity {
+            id: "old".to_owned(),
+            cwd: alias.to_str().unwrap().to_owned(),
+            created_at: timestamp.to_owned(),
+            copy_write_nonce: None,
+            file_stamp: None,
+        };
+        assert!(validated_resume_path(p, &session_root, b, Some(&identity)).is_err());
+        let resumed = validated_resume_path(p, &session_root, b, None);
+        assert!(
+            resumed.is_err(),
+            "cached alias must not authorize the replacement journal: {resumed:?}"
+        );
+        assert!(validated_resume_path(p, &session_root, a, None).is_err());
+        assert!(validated_resume_path(p, &session_root, c, None).is_ok());
+        assert_eq!(fs::read(&path).unwrap(), replacement.as_bytes());
+        let now = fs::metadata(&path).unwrap();
+        assert_eq!(now.modified().unwrap(), stamp.modified().unwrap());
+        assert_eq!(now.len(), stamp.len());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_resume_rejects_same_stamp_replacement_under_lease_before_pty() {
+        let _guard = crate::sessions::lock_session_cache_for_test();
+        let _names = crate::sessions::IsolatedCodexThreadNames::new();
+        let root = tempfile::tempdir().unwrap();
+        let session_root = root.path().join("sessions");
+        let project_b = root.path().join("bravo");
+        let project_c = root.path().join("wrong");
+        for directory in [&session_root, &project_b, &project_c] {
+            fs::create_dir(directory).unwrap();
+        }
+        let path = session_root.join("session.jsonl");
+        let record = |id: &str, cwd: &Path| {
+            let header = serde_json::json!({
+                "type":"session", "version":3, "id":id,
+                "timestamp":"2026-11-29T15:00:00.000Z", "cwd":cwd
+            });
+            format!("{header}\n")
+        };
+        let original = record("old", &project_b);
+        let replacement = record("new", &project_c);
+        fs::write(&path, &original).unwrap();
+        let stamp = fs::metadata(&path).unwrap();
+        let b = project_b.to_str().unwrap();
+        let c = project_c.to_str().unwrap();
+        let resolved =
+            validated_resume_path(path.to_str().unwrap(), &session_root, b, None).unwrap();
+        // Replacement occurs after the first validated project check and
+        // before acquisition of the exact Resume sidecar lease.
+        replace_resume_fixture_with_same_stamp(&path, replacement.as_bytes());
+        let lease = SessionLease::acquire(Path::new(&resolved), SessionLeasePurpose::Resume, false)
+            .unwrap();
+        assert!(lease.owns_path(Path::new(&resolved)));
+        let prepared =
+            super::resume_origin_after_lease(Some(&resolved), &session_root, None, b, Some(&lease));
+        assert!(
+            prepared.is_err(),
+            "owned lease alone cannot authorize the replacement before PTY: {prepared:?}"
+        );
+        assert!(super::resume_origin_after_lease(
+            Some(&resolved),
+            &session_root,
+            None,
+            c,
+            Some(&lease)
+        )
+        .is_ok());
+        drop(lease);
+        assert!(
+            SessionLease::acquire(Path::new(&resolved), SessionLeasePurpose::Resume, false).is_ok()
+        );
+        assert_eq!(fs::read(&path).unwrap(), replacement.as_bytes());
+        let now = fs::metadata(&path).unwrap();
+        assert_eq!(now.modified().unwrap(), stamp.modified().unwrap());
+        assert_eq!(now.len(), stamp.len());
+    }
+
+    #[test]
+    fn ordinary_resume_legacy_header_under_lease_preserves_optional_stamp() {
+        let root = tempfile::tempdir().unwrap();
+        let session_root = root.path().join("sessions");
+        let project = root.path().join("project");
+        fs::create_dir(&session_root).unwrap();
+        fs::create_dir(&project).unwrap();
+        let path = session_root.join("session.jsonl");
+        let other = session_root.join("other.jsonl");
+        let header = serde_json::json!({"type":"session","id":"legacy","cwd":project});
+        // Existing ordinary summary parsing admits this legacy prelude and
+        // missing timestamp; exact ResumeIdentity must not be required here.
+        let original = format!("{{\"type\":\"title\",\"title\":\"legacy\"}}\n{header}\n");
+        fs::write(&path, &original).unwrap();
+        fs::write(&other, &original).unwrap();
+        let cwd = project.to_str().unwrap();
+        let resolved =
+            validated_resume_path(path.to_str().unwrap(), &session_root, cwd, None).unwrap();
+        let lease = SessionLease::acquire(Path::new(&resolved), SessionLeasePurpose::Resume, false)
+            .unwrap();
+        let other_lease =
+            SessionLease::acquire(&other, SessionLeasePurpose::Resume, false).unwrap();
+        let expected = super::read_saved_work_file_stamp(Path::new(&resolved));
+        assert_eq!(
+            super::resume_origin_after_lease(
+                Some(&resolved),
+                &session_root,
+                None,
+                cwd,
+                Some(&lease)
+            )
+            .unwrap(),
+            expected
+        );
+        assert!(super::resume_origin_after_lease(
+            Some(&resolved),
+            &session_root,
+            None,
+            cwd,
+            Some(&other_lease)
+        )
+        .is_err());
+        assert!(super::resume_origin_after_lease(
+            Some(&resolved),
+            &project,
+            None,
+            cwd,
+            Some(&lease)
+        )
+        .is_err());
+        assert_eq!(
+            super::resume_origin_after_lease(None, &session_root, None, cwd, None).unwrap(),
+            None
+        );
+        drop(other_lease);
+        drop(lease);
+        assert!(
+            SessionLease::acquire(Path::new(&resolved), SessionLeasePurpose::Resume, false).is_ok()
+        );
+        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        assert_eq!(fs::read(&other).unwrap(), original.as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_resume_under_lease_refuses_retargeted_canonical_path() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let session_root = root.path().join("sessions");
+        let project = root.path().join("project");
+        fs::create_dir(&session_root).unwrap();
+        fs::create_dir(&project).unwrap();
+        let path = session_root.join("session.jsonl");
+        let other = session_root.join("other.jsonl");
+        let outside = root.path().join("outside.jsonl");
+        let header = serde_json::json!({
+            "type":"session","id":"fixture","timestamp":"2026-11-29T15:00:00.000Z","cwd":project
+        });
+        let original = format!("{header}\n");
+        for file in [&path, &other, &outside] {
+            fs::write(file, &original).unwrap();
+        }
+        let cwd = project.to_str().unwrap();
+        let resolved =
+            validated_resume_path(path.to_str().unwrap(), &session_root, cwd, None).unwrap();
+        let lease = SessionLease::acquire(Path::new(&resolved), SessionLeasePurpose::Resume, false)
+            .unwrap();
+        assert!(super::resume_origin_after_lease(
+            Some(&resolved),
+            &session_root,
+            None,
+            cwd,
+            Some(&lease)
+        )
+        .is_ok());
+        for target in [&other, &outside] {
+            fs::remove_file(&path).unwrap();
+            symlink(target, &path).unwrap();
+            assert!(super::resume_origin_after_lease(
+                Some(&resolved),
+                &session_root,
+                None,
+                cwd,
+                Some(&lease)
+            )
+            .is_err());
+        }
+        drop(lease);
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert!(
+            SessionLease::acquire(Path::new(&resolved), SessionLeasePurpose::Resume, false).is_ok()
+        );
+        assert_eq!(fs::read(&other).unwrap(), original.as_bytes());
+        assert_eq!(fs::read(&outside).unwrap(), original.as_bytes());
     }
 
     #[test]
