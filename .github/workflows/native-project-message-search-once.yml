@@ -1,0 +1,260 @@
+# Exact one-shot product #656 native search witness. Never merge.
+name: One-shot project message-search native reader
+on:
+  push:
+    branches: [dot/proof-project-message-search-native-once]
+    paths: ['.github/workflows/native-project-message-search-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-project-message-search-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-project-message-search-native-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '447b5b2005c5dcfe9e28ed4c18eb48d8d24c21c6' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    env:
+      SOURCE_SHA: '447b5b2005c5dcfe9e28ed4c18eb48d8d24c21c6'
+      SOURCE_TREE: '0e6f240595c5d73b24c101bd99c46a1a451c68c6'
+      SOURCE_BASE: 'def0fd4b348190a921c8dea6d5432d6285808a81'
+      MATRIX_OS: ${{ matrix.os }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact product and witness-only files
+        id: admit
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          case "$MATRIX_OS/$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" in
+            windows-2022/github-hosted/X64/Windows|ubuntu-24.04/github-hosted/X64/Linux) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-project-message-search-native-once/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$SOURCE_BASE"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/project-search/README.md' $'A\t.github/scripts/native-smoke/project-search/actors.mjs' $'A\t.github/scripts/native-smoke/project-search/contract.mjs' $'A\t.github/scripts/native-smoke/project-search/contract.test.mjs' $'A\t.github/scripts/native-smoke/project-search/evidence.test.mjs' $'A\t.github/scripts/native-smoke/project-search/host.mjs' $'A\t.github/scripts/native-smoke/project-search/profile.mjs' $'A\t.github/scripts/native-smoke/project-search/publication.mjs' $'A\t.github/scripts/native-smoke/project-search/publication.test.mjs' $'A\t.github/scripts/native-smoke/project-search/publish.mjs' $'A\t.github/scripts/native-smoke/project-search/run.mjs' $'A\t.github/scripts/native-smoke/project-search/validate.mjs' $'A\t.github/scripts/native-smoke/project-search/windows-actors.mjs' $'A\t.github/scripts/native-smoke/project-search/windows-runtime.ps1' $'A\t.github/scripts/native-smoke/project-search/workset-known-folder-probe.cs' $'A\t.github/workflows/native-project-message-search-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          fbdc41c30bb0ecdfa1aa6de5ac1dbf1da07ecb1b495c31f6dbb4ef055eab19f2  .github/scripts/native-smoke/project-search/README.md
+          29895e5d96aee8b320513a0fa7231521df15ae178b91277c63240f67851fe692  .github/scripts/native-smoke/project-search/actors.mjs
+          de5528ef79618fcfd42ec4f0feaba9b0d37bca18fa642c5719e030e621392cd3  .github/scripts/native-smoke/project-search/contract.mjs
+          17c19f955f071a341d8914eec19acccfad9d06de7aef4e44cdb6df290895a432  .github/scripts/native-smoke/project-search/contract.test.mjs
+          ff26e9e3d32db1722ebb19ae7a4cd59d3ba8a17830c1f845537c7536d32cf997  .github/scripts/native-smoke/project-search/evidence.test.mjs
+          12cd3a59989d0f2d76594d8818a16a78894a7fb5bd25b77edbf9acfa5a6838c6  .github/scripts/native-smoke/project-search/host.mjs
+          1e6f38af2c81db2cb66281e49fd80d55c518f51a4dd54738a2fe625480a6d22a  .github/scripts/native-smoke/project-search/profile.mjs
+          325b9e86eb2fe5beb346140689ffd8fde25c78e6d5d8cada7c559318cfc03341  .github/scripts/native-smoke/project-search/publication.mjs
+          f7cbcf3dd9396adbb34821df9c4f89b599cc0ebcf3f1b68024ec04f2d0301451  .github/scripts/native-smoke/project-search/publication.test.mjs
+          11ba581ccb086ae2336c1910aa3b4919727321f69275951a697668dd060bbc66  .github/scripts/native-smoke/project-search/publish.mjs
+          78520a9810273400671630c0b35d752e8a438d0e963b1d2badce3e7704e83a48  .github/scripts/native-smoke/project-search/run.mjs
+          f2310308853c363cb97b34be7eb4f2275fe9cfd4a17320312e3039c59edf0655  .github/scripts/native-smoke/project-search/validate.mjs
+          fefaa8421d83c3c3f306c95dba7c2ebca18521825a1284ff339eada9fc4649e4  .github/scripts/native-smoke/project-search/windows-actors.mjs
+          9b9fd16819b39703a35f27ec3176eadabbb15d32f8e5523f3d5d1ce7da37ab59  .github/scripts/native-smoke/project-search/windows-runtime.ps1
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/project-search/workset-known-folder-probe.cs
+          4cf3856cec6eafe9463a793e544adbe19e171b2e956df147a4d0b7e790bfbccc  .github/scripts/native-smoke/host.mjs
+          7066abee2126aa57f90d89704f88adf034f3edeaacd0978bfb7677037230450f  .github/scripts/native-smoke/transport-diagnostics.mjs
+          f559367c5a80d40487d68a15803cc70e1aa6ac97184b848533cfba98327beacb  .github/scripts/native-smoke/evidence.mjs
+          EXPECTED_SHA256
+          git config --local core.autocrlf false
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=all)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Pure witness contract, listener and receipt preflight
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/project-search/*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/project-search/*.test.mjs
+      - name: Parse Windows fixture launcher before build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 1
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD '.github/scripts/native-smoke/project-search/windows-runtime.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Windows launcher syntax' }
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 36
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Re-pin admitted witness files and exact product before native exercise
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          fbdc41c30bb0ecdfa1aa6de5ac1dbf1da07ecb1b495c31f6dbb4ef055eab19f2  .github/scripts/native-smoke/project-search/README.md
+          29895e5d96aee8b320513a0fa7231521df15ae178b91277c63240f67851fe692  .github/scripts/native-smoke/project-search/actors.mjs
+          de5528ef79618fcfd42ec4f0feaba9b0d37bca18fa642c5719e030e621392cd3  .github/scripts/native-smoke/project-search/contract.mjs
+          17c19f955f071a341d8914eec19acccfad9d06de7aef4e44cdb6df290895a432  .github/scripts/native-smoke/project-search/contract.test.mjs
+          ff26e9e3d32db1722ebb19ae7a4cd59d3ba8a17830c1f845537c7536d32cf997  .github/scripts/native-smoke/project-search/evidence.test.mjs
+          12cd3a59989d0f2d76594d8818a16a78894a7fb5bd25b77edbf9acfa5a6838c6  .github/scripts/native-smoke/project-search/host.mjs
+          1e6f38af2c81db2cb66281e49fd80d55c518f51a4dd54738a2fe625480a6d22a  .github/scripts/native-smoke/project-search/profile.mjs
+          325b9e86eb2fe5beb346140689ffd8fde25c78e6d5d8cada7c559318cfc03341  .github/scripts/native-smoke/project-search/publication.mjs
+          f7cbcf3dd9396adbb34821df9c4f89b599cc0ebcf3f1b68024ec04f2d0301451  .github/scripts/native-smoke/project-search/publication.test.mjs
+          11ba581ccb086ae2336c1910aa3b4919727321f69275951a697668dd060bbc66  .github/scripts/native-smoke/project-search/publish.mjs
+          78520a9810273400671630c0b35d752e8a438d0e963b1d2badce3e7704e83a48  .github/scripts/native-smoke/project-search/run.mjs
+          f2310308853c363cb97b34be7eb4f2275fe9cfd4a17320312e3039c59edf0655  .github/scripts/native-smoke/project-search/validate.mjs
+          fefaa8421d83c3c3f306c95dba7c2ebca18521825a1284ff339eada9fc4649e4  .github/scripts/native-smoke/project-search/windows-actors.mjs
+          9b9fd16819b39703a35f27ec3176eadabbb15d32f8e5523f3d5d1ce7da37ab59  .github/scripts/native-smoke/project-search/windows-runtime.ps1
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/project-search/workset-known-folder-probe.cs
+          4cf3856cec6eafe9463a793e544adbe19e171b2e956df147a4d0b7e790bfbccc  .github/scripts/native-smoke/host.mjs
+          7066abee2126aa57f90d89704f88adf034f3edeaacd0978bfb7677037230450f  .github/scripts/native-smoke/transport-diagnostics.mjs
+          f559367c5a80d40487d68a15803cc70e1aa6ac97184b848533cfba98327beacb  .github/scripts/native-smoke/evidence.mjs
+          EXPECTED_SHA256
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=all)"
+      - name: Actual Windows reader in fresh private WebView2 runtime and folders
+        id: exercise_windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 18
+        run: .github/scripts/native-smoke/project-search/windows-runtime.ps1
+      - name: Actual Linux reader in isolated loopback-only native display
+        id: exercise_linux
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            MATRIX_OS="$MATRIX_OS" GITHUB_JOB="$GITHUB_JOB" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            SOURCE_SHA="$SOURCE_SHA" SOURCE_TREE="$SOURCE_TREE" SOURCE_BASE="$SOURCE_BASE" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            umask 077
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node .github/scripts/native-smoke/project-search/run.mjs
+          '
+      - name: Verify actual receipt, six app PNGs and immutable exact product
+        id: validate
+        if: ${{ always() && steps.admit.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          fbdc41c30bb0ecdfa1aa6de5ac1dbf1da07ecb1b495c31f6dbb4ef055eab19f2  .github/scripts/native-smoke/project-search/README.md
+          29895e5d96aee8b320513a0fa7231521df15ae178b91277c63240f67851fe692  .github/scripts/native-smoke/project-search/actors.mjs
+          de5528ef79618fcfd42ec4f0feaba9b0d37bca18fa642c5719e030e621392cd3  .github/scripts/native-smoke/project-search/contract.mjs
+          17c19f955f071a341d8914eec19acccfad9d06de7aef4e44cdb6df290895a432  .github/scripts/native-smoke/project-search/contract.test.mjs
+          ff26e9e3d32db1722ebb19ae7a4cd59d3ba8a17830c1f845537c7536d32cf997  .github/scripts/native-smoke/project-search/evidence.test.mjs
+          12cd3a59989d0f2d76594d8818a16a78894a7fb5bd25b77edbf9acfa5a6838c6  .github/scripts/native-smoke/project-search/host.mjs
+          1e6f38af2c81db2cb66281e49fd80d55c518f51a4dd54738a2fe625480a6d22a  .github/scripts/native-smoke/project-search/profile.mjs
+          325b9e86eb2fe5beb346140689ffd8fde25c78e6d5d8cada7c559318cfc03341  .github/scripts/native-smoke/project-search/publication.mjs
+          f7cbcf3dd9396adbb34821df9c4f89b599cc0ebcf3f1b68024ec04f2d0301451  .github/scripts/native-smoke/project-search/publication.test.mjs
+          11ba581ccb086ae2336c1910aa3b4919727321f69275951a697668dd060bbc66  .github/scripts/native-smoke/project-search/publish.mjs
+          78520a9810273400671630c0b35d752e8a438d0e963b1d2badce3e7704e83a48  .github/scripts/native-smoke/project-search/run.mjs
+          f2310308853c363cb97b34be7eb4f2275fe9cfd4a17320312e3039c59edf0655  .github/scripts/native-smoke/project-search/validate.mjs
+          fefaa8421d83c3c3f306c95dba7c2ebca18521825a1284ff339eada9fc4649e4  .github/scripts/native-smoke/project-search/windows-actors.mjs
+          9b9fd16819b39703a35f27ec3176eadabbb15d32f8e5523f3d5d1ce7da37ab59  .github/scripts/native-smoke/project-search/windows-runtime.ps1
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/project-search/workset-known-folder-probe.cs
+          4cf3856cec6eafe9463a793e544adbe19e171b2e956df147a4d0b7e790bfbccc  .github/scripts/native-smoke/host.mjs
+          7066abee2126aa57f90d89704f88adf034f3edeaacd0978bfb7677037230450f  .github/scripts/native-smoke/transport-diagnostics.mjs
+          f559367c5a80d40487d68a15803cc70e1aa6ac97184b848533cfba98327beacb  .github/scripts/native-smoke/evidence.mjs
+          EXPECTED_SHA256
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          node .github/scripts/native-smoke/project-search/validate.mjs
+      - name: Admit bounded safe publication separately from native PASS
+        id: publish
+        if: ${{ always() && steps.admit.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 3
+        env:
+          EXERCISE_WINDOWS: ${{ steps.exercise_windows.outcome }}
+          EXERCISE_LINUX: ${{ steps.exercise_linux.outcome }}
+          VALIDATION_OUTCOME: ${{ steps.validate.outcome }}
+          CHECKED_RECEIPT_SHA256: ${{ steps.validate.outputs.receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          fbdc41c30bb0ecdfa1aa6de5ac1dbf1da07ecb1b495c31f6dbb4ef055eab19f2  .github/scripts/native-smoke/project-search/README.md
+          29895e5d96aee8b320513a0fa7231521df15ae178b91277c63240f67851fe692  .github/scripts/native-smoke/project-search/actors.mjs
+          de5528ef79618fcfd42ec4f0feaba9b0d37bca18fa642c5719e030e621392cd3  .github/scripts/native-smoke/project-search/contract.mjs
+          17c19f955f071a341d8914eec19acccfad9d06de7aef4e44cdb6df290895a432  .github/scripts/native-smoke/project-search/contract.test.mjs
+          ff26e9e3d32db1722ebb19ae7a4cd59d3ba8a17830c1f845537c7536d32cf997  .github/scripts/native-smoke/project-search/evidence.test.mjs
+          12cd3a59989d0f2d76594d8818a16a78894a7fb5bd25b77edbf9acfa5a6838c6  .github/scripts/native-smoke/project-search/host.mjs
+          1e6f38af2c81db2cb66281e49fd80d55c518f51a4dd54738a2fe625480a6d22a  .github/scripts/native-smoke/project-search/profile.mjs
+          325b9e86eb2fe5beb346140689ffd8fde25c78e6d5d8cada7c559318cfc03341  .github/scripts/native-smoke/project-search/publication.mjs
+          f7cbcf3dd9396adbb34821df9c4f89b599cc0ebcf3f1b68024ec04f2d0301451  .github/scripts/native-smoke/project-search/publication.test.mjs
+          11ba581ccb086ae2336c1910aa3b4919727321f69275951a697668dd060bbc66  .github/scripts/native-smoke/project-search/publish.mjs
+          78520a9810273400671630c0b35d752e8a438d0e963b1d2badce3e7704e83a48  .github/scripts/native-smoke/project-search/run.mjs
+          f2310308853c363cb97b34be7eb4f2275fe9cfd4a17320312e3039c59edf0655  .github/scripts/native-smoke/project-search/validate.mjs
+          fefaa8421d83c3c3f306c95dba7c2ebca18521825a1284ff339eada9fc4649e4  .github/scripts/native-smoke/project-search/windows-actors.mjs
+          9b9fd16819b39703a35f27ec3176eadabbb15d32f8e5523f3d5d1ce7da37ab59  .github/scripts/native-smoke/project-search/windows-runtime.ps1
+          a93d726f8e69109ae651c09d7b98bac00b38a94f13437add42672d10362a9d20  .github/scripts/native-smoke/project-search/workset-known-folder-probe.cs
+          4cf3856cec6eafe9463a793e544adbe19e171b2e956df147a4d0b7e790bfbccc  .github/scripts/native-smoke/host.mjs
+          7066abee2126aa57f90d89704f88adf034f3edeaacd0978bfb7677037230450f  .github/scripts/native-smoke/transport-diagnostics.mjs
+          f559367c5a80d40487d68a15803cc70e1aa6ac97184b848533cfba98327beacb  .github/scripts/native-smoke/evidence.mjs
+          EXPECTED_SHA256
+          node .github/scripts/native-smoke/project-search/publish.mjs
+      - name: Retain only safely staged bounded structured result and app PNGs
+        if: ${{ always() && steps.publish.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: project-search-native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/project-search-publication/result.json
+            ${{ runner.temp }}/project-search-publication/publication.json
+            ${{ runner.temp }}/project-search-publication/batch40.png
+            ${{ runner.temp }}/project-search-publication/reader20.png
+            ${{ runner.temp }}/project-search-publication/back20.png
+            ${{ runner.temp }}/project-search-publication/reader11.png
+            ${{ runner.temp }}/project-search-publication/batch45.png
+            ${{ runner.temp }}/project-search-publication/fresh.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
