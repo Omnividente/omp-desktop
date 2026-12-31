@@ -1,0 +1,196 @@
+# Exact one-shot product #657 witness. Never merge.
+name: One-shot archive reading position native
+on:
+  push:
+    branches: [dot/proof-archive-reading-position-native-once]
+    paths: ['.github/workflows/native-archive-reading-position-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: native-archive-reading-position-once
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'Omnividente/omp-desktop' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/dot/proof-archive-reading-position-native-once' && github.run_attempt == '1' &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          github.event.before == '142837289076bc49775f08a21516d7c8d063430c' && github.event.after == github.sha }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    env:
+      SOURCE_SHA: '142837289076bc49775f08a21516d7c8d063430c'
+      SOURCE_TREE: 'e6e8b12bfe7ee48d2963d55c68317ee16cfe0e1f'
+      SOURCE_BASE: 'def0fd4b348190a921c8dea6d5432d6285808a81'
+      MATRIX_OS: ${{ matrix.os }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Admit exact product and witness additions
+        id: admit
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          case "$MATRIX_OS/$RUNNER_ENVIRONMENT/$RUNNER_ARCH/$RUNNER_OS" in
+            windows-2022/github-hosted/X64/Windows|ubuntu-24.04/github-hosted/X64/Linux) ;;
+            *) exit 1 ;;
+          esac
+          test "$GITHUB_REPOSITORY/$GITHUB_REF/$GITHUB_EVENT_NAME/$GITHUB_RUN_ATTEMPT" = Omnividente/omp-desktop/refs/heads/dot/proof-archive-reading-position-native-once/push/1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_SHA"
+          test "$(git show -s --format=%P "$SOURCE_SHA")" = "$SOURCE_BASE"
+          test "$(git rev-parse "$SOURCE_SHA^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf '%s\n' $'A\t.github/scripts/native-smoke/archive-position/prepare.mjs' $'A\t.github/scripts/native-smoke/archive-position/rail-contract.mjs' $'A\t.github/scripts/native-smoke/archive-position/rail-contract.test.mjs' $'A\t.github/scripts/native-smoke/archive-position/rail-publish.mjs' $'A\t.github/scripts/native-smoke/archive-position/rail-run.mjs' $'A\t.github/workflows/native-archive-reading-position-once.yml')"
+          test "$(git diff --no-renames --name-status "$SOURCE_SHA" HEAD)" = "$expected"
+          test "$(git diff --no-renames --summary "$SOURCE_SHA" HEAD | grep -c '^ create mode 100644 ')" -eq 6
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          4e8cd8698de2fcfc1bb25359caa32e592c59a48689e233473f520c0248f7d655  .github/scripts/native-smoke/archive-position/prepare.mjs
+          7a879f45d002f9980fcb5d7b22c09805961d65e003e2d5fd93acffbeb1159b03  .github/scripts/native-smoke/archive-position/rail-contract.mjs
+          c1b94b2c91f71bc968111bd75c270fa71cf4733b5fda3e15b9409c05d2d8bfb5  .github/scripts/native-smoke/archive-position/rail-contract.test.mjs
+          d71d3c7b9734771eb9042a2ff45e233aea8620802411cf7872a12aca26c13b30  .github/scripts/native-smoke/archive-position/rail-publish.mjs
+          98c8f9c879bd04eb4ee0c43984583662afd12da9ed213e387e037e4267e53602  .github/scripts/native-smoke/archive-position/rail-run.mjs
+          EXPECTED_SHA256
+          git config --local core.autocrlf false
+          git worktree add --detach product "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=all)"
+          # Read only; the prior reviewed helper commit stays immutable. No old scenario executes.
+          git fetch --no-tags --depth=1 origin 83148a7774c32e6b07948873b9f2d62e20135117
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = 83148a7774c32e6b07948873b9f2d62e20135117
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.22.2'
+          package-manager-cache: false
+      - name: Stage and test pinned narrow witness
+        id: prepare
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          for script in .github/scripts/native-smoke/archive-position/*.mjs; do node --check "$script"; done
+          node --test .github/scripts/native-smoke/archive-position/rail-contract.test.mjs
+          node .github/scripts/native-smoke/archive-position/prepare.mjs
+          for script in "$RUNNER_TEMP/omp-archive-code/native-smoke/project-search/"*.mjs; do node --check "$script"; done
+      - name: Parse private Windows launcher before build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 1
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $env:RUNNER_TEMP 'omp-archive-code/native-smoke/project-search/windows-runtime.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Windows launcher syntax' }
+      - name: Install WebKitGTK and X11 tools
+        if: runner.os == 'Linux'
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev webkit2gtk-driver xvfb xauth xdotool imagemagick dbus-x11 openbox fonts-noto-cjk
+          test "$(dpkg-query -W -f='${Version}' webkit2gtk-driver)" = "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)"
+      - name: Build exact locked uninstrumented Desktop once
+        shell: bash
+        timeout-minutes: 36
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          cd product
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo +stable build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Re-pin exact witness helpers and product before input
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          4e8cd8698de2fcfc1bb25359caa32e592c59a48689e233473f520c0248f7d655  .github/scripts/native-smoke/archive-position/prepare.mjs
+          7a879f45d002f9980fcb5d7b22c09805961d65e003e2d5fd93acffbeb1159b03  .github/scripts/native-smoke/archive-position/rail-contract.mjs
+          c1b94b2c91f71bc968111bd75c270fa71cf4733b5fda3e15b9409c05d2d8bfb5  .github/scripts/native-smoke/archive-position/rail-contract.test.mjs
+          d71d3c7b9734771eb9042a2ff45e233aea8620802411cf7872a12aca26c13b30  .github/scripts/native-smoke/archive-position/rail-publish.mjs
+          98c8f9c879bd04eb4ee0c43984583662afd12da9ed213e387e037e4267e53602  .github/scripts/native-smoke/archive-position/rail-run.mjs
+          EXPECTED_SHA256
+          node .github/scripts/native-smoke/archive-position/prepare.mjs --verify
+          test "$(git -C product rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git -C product status --porcelain --untracked-files=all)"
+      - name: Actual Windows archive in fresh private WebView2 runtime
+        id: exercise_windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          & (Join-Path $env:RUNNER_TEMP 'omp-archive-code/native-smoke/project-search/windows-runtime.ps1')
+      - name: Actual Linux archive in isolated loopback-only native display
+        id: exercise_linux
+        if: runner.os == 'Linux'
+        shell: bash
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo -n env -i PATH="$PATH" HOME="$HOME" USER="$USER" LOGNAME="$USER" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            MATRIX_OS="$MATRIX_OS" GITHUB_JOB="$GITHUB_JOB" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            SOURCE_SHA="$SOURCE_SHA" SOURCE_TREE="$SOURCE_TREE" SOURCE_BASE="$SOURCE_BASE" \
+            unshare --net -- /bin/bash -euc 'ip link set lo up; test "$(ip -o link show | wc -l)" -eq 1
+            test -z "$(ip route show default)"; test -z "$(ip -6 route show default)"
+            umask 077
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "${@:3}"' \
+            _ "$(id -u)" "$(id -g)" xvfb-run -a -s '-screen 0 1680x1050x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            openbox >/dev/null 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true" EXIT
+            node "$RUNNER_TEMP/omp-archive-code/native-smoke/project-search/rail-run.mjs"
+          '
+      - name: Validate and stage only admitted bounded evidence
+        id: publish
+        if: ${{ always() && steps.admit.outcome == 'success' && steps.prepare.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 3
+        env:
+          EXERCISE_WINDOWS: ${{ steps.exercise_windows.outcome }}
+          EXERCISE_LINUX: ${{ steps.exercise_linux.outcome }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          sha256sum --strict -c <<'EXPECTED_SHA256'
+          4e8cd8698de2fcfc1bb25359caa32e592c59a48689e233473f520c0248f7d655  .github/scripts/native-smoke/archive-position/prepare.mjs
+          7a879f45d002f9980fcb5d7b22c09805961d65e003e2d5fd93acffbeb1159b03  .github/scripts/native-smoke/archive-position/rail-contract.mjs
+          c1b94b2c91f71bc968111bd75c270fa71cf4733b5fda3e15b9409c05d2d8bfb5  .github/scripts/native-smoke/archive-position/rail-contract.test.mjs
+          d71d3c7b9734771eb9042a2ff45e233aea8620802411cf7872a12aca26c13b30  .github/scripts/native-smoke/archive-position/rail-publish.mjs
+          98c8f9c879bd04eb4ee0c43984583662afd12da9ed213e387e037e4267e53602  .github/scripts/native-smoke/archive-position/rail-run.mjs
+          EXPECTED_SHA256
+          node .github/scripts/native-smoke/archive-position/prepare.mjs --verify
+          node "$RUNNER_TEMP/omp-archive-code/native-smoke/project-search/rail-publish.mjs"
+      - name: Retain only admitted receipt and successful app PNG pair
+        if: ${{ always() && steps.publish.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: archive-position-native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/archive-position-publication/result.json
+            ${{ runner.temp }}/archive-position-publication/publication.json
+            ${{ runner.temp }}/archive-position-publication/bottom-before.png
+            ${{ runner.temp }}/archive-position-publication/bottom-after.png
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
