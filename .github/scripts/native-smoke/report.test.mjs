@@ -24,7 +24,7 @@ const png = Buffer.concat([header, ihdr, idat, iend])
 const plans = {
   all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
   Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
-  Settings: ['Settings'], Navigation: ['Navigation'], Terminal: ['Terminal'],
+  Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
   Interface: { sizes: [{ width: 1040, height: 710 }, { width: 1400, height: 880 }] },
@@ -32,11 +32,21 @@ const observed = {
   Markdown: { heading: true, fencedCode: true, table: true, clipboard: true },
   Resume: { selection: 'Cobalt report', exactResumePath: true },
   Settings: { restarted: true, completedAnswersExpandFill: true },
+  SettingsFonts: { restarted: true, completedAnswersExpandFill: true, saveClicks: 1, closedWithoutDiscard: true,
+    fonts: {
+      app: { baseline: 'sans-serif', baselineDisk: 'sans-serif', focusedEnd: true, raw: 'sans-serif ',
+        acknowledged: 'sans-serif', cleanAfterSave: true, persisted: 'sans-serif',
+        restarted: 'sans-serif', cleanAfterRestart: true },
+      terminal: { baseline: 'monospace', baselineDisk: 'monospace', focusedEnd: true, raw: 'monospace ',
+        acknowledged: 'monospace', cleanAfterSave: true, persisted: 'monospace',
+        restarted: 'monospace', cleanAfterRestart: true },
+    } },
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
 const images = { Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
-  Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
+  Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
+  Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
 function fixture(t, requested = 'Markdown', platform = 'Linux') {
   const root = mkdtempSync(join(tmpdir(), 'native-report-'))
@@ -56,7 +66,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
-    if (name === 'Settings') steps.push({ step: 'saved-on-disk' })
+    if (name === 'Settings' || name === 'SettingsFonts') steps.push({ step: 'saved-on-disk' })
     const captures = name === 'Interface' && requested === 'all'
       ? [...images.Interface, 'ru-light-1040.png', 'zh-dark-1400.png'] : images[name] ?? []
     for (const image of captures) {
@@ -105,6 +115,78 @@ for (const [mode, names] of Object.entries(plans)) {
     assert.equal(completeScenarios(result, steps), false)
   })
 }
+
+test('SettingsFonts is opt-in; its exact typed receipt and ordered disk proof are required', t => {
+  const { result, steps, finish } = fixture(t, 'SettingsFonts', 'Windows')
+  assert.deepEqual(finish(), { final: result, trace: steps })
+  const beforeComplete = steps.slice(0, -1)
+  assert.equal(completeScenarios(result, beforeComplete), true)
+  const disk = steps.find(row => row.step === 'saved-on-disk')
+  for (const trace of [steps.filter(row => row !== disk),
+    [...steps.slice(0, -1), disk, steps.at(-1)],
+    [disk, ...steps.filter(row => row !== disk)]]) {
+    assert.equal(completeScenarios(result, trace), false)
+  }
+  for (const requested of ['all', 'Settings', 'Interface']) {
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'SettingsFonts'), /scenario-contract/)
+  }
+})
+
+test('SettingsFonts rejects wrong, missing, extra and noncanonical receipt data without partial success', t => {
+  const mutations = [
+    font => { delete font.fonts.app.raw },
+    font => { font.fonts.terminal.raw = 'monospace' },
+    font => { font.fonts.app.focusedEnd = 'true' },
+    font => { font.fonts.terminal.baselineDisk = 'private' },
+    font => { font.fonts.app.acknowledged = 'sans-serif ' },
+    font => { font.fonts.terminal.cleanAfterSave = false },
+    font => { delete font.fonts.app.cleanAfterRestart },
+    font => { font.fonts.terminal.persisted = 'private' },
+    font => { font.fonts.app.restarted = undefined },
+    font => { font.saveClicks = 2 },
+    font => { font.closedWithoutDiscard = false },
+    font => { delete font.fonts.terminal },
+    font => { font.fonts.app.extra = 'private' },
+    font => { font.extra = 'private' },
+  ]
+  for (const mutate of mutations) {
+    const { path, result, finish } = fixture(t, 'SettingsFonts')
+    const changed = structuredClone(result)
+    mutate(changed.scenarios.SettingsFonts)
+    save(path, changed)
+    const { final } = finish()
+    assert.equal(final.status, 'failed')
+    assert.deepEqual(final.scenarios.SettingsFonts, { status: 'failed' })
+  }
+  const { path, result, finish } = fixture(t, 'SettingsFonts')
+  writeFileSync(path, JSON.stringify(result, null, 2).replace('"saveClicks": 1,', '"saveClicks": 9, "saveClicks": 1,'))
+  const { final } = finish()
+  assert.equal(final.status, 'failed')
+  assert.deepEqual(final.scenarios.SettingsFonts, { status: 'failed' })
+})
+
+test('SettingsFonts cannot publish a positive receipt after interruption or missing capture', t => {
+  {
+    const { finish } = fixture(t, 'SettingsFonts')
+    const { final } = finish('failure')
+    assert.equal(final.status, 'failed')
+    assert.deepEqual(final.scenarios.SettingsFonts, { status: 'failed' })
+  }
+  {
+    const { log, steps, finish } = fixture(t, 'SettingsFonts')
+    save(log, steps.filter(row => row.step !== 'saved-on-disk'))
+    const { final } = finish()
+    assert.equal(final.failure, 'scenario-contract')
+    assert.deepEqual(final.scenarios.SettingsFonts, { status: 'failed' })
+  }
+  {
+    const { evidence, finish } = fixture(t, 'SettingsFonts')
+    rmSync(join(evidence, 'settings-restarted.png'))
+    const { final } = finish()
+    assert.equal(final.status, 'failed')
+    assert.deepEqual(final.scenarios.SettingsFonts, { status: 'failed' })
+  }
+})
 
 test('unknown modes, including prototype names, never select a scenario', () => {
   for (const requested of ['Resume', '', 'other', '__proto__', 'constructor']) {
