@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { readEvidence } from './evidence.mjs'
+import { safeNativeFailure } from './transport-diagnostics.mjs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { crc32, inflateSync } from 'node:zlib'
@@ -67,7 +68,7 @@ export function failureCode(message) {
 }
 
 const events = new Set([...codes, ...all, ...all.map(name => name + '-passed')])
-function cleanSteps(raw) {
+export function cleanSteps(raw) {
   const steps = []
   if (!Array.isArray(raw)) return steps
   for (const row of raw.slice(0, 64)) {
@@ -75,6 +76,10 @@ function cleanSteps(raw) {
     const item = { step: row.step }
     if (Number.isSafeInteger(row.elapsedMs) && row.elapsedMs >= 0) item.elapsedMs = row.elapsedMs
     if (codes.has(row.code)) item.code = row.code
+    if (row.step === 'failure') {
+      const detail = safeNativeFailure(row.code, row.nativeFailure)
+      if (detail) item.nativeFailure = detail
+    }
     if (['host', 'run', 'report', 'clipboard'].includes(row.file) && Number.isSafeInteger(row.line) && row.line > 0) {
       item.file = row.file
       item.line = row.line
