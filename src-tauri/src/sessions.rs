@@ -81,17 +81,23 @@ struct CachedSessionSummary {
 }
 
 impl CachedSessionSummary {
-    fn for_path(&self, path: &Path, names_stamp: u64) -> ParsedSessionSummary {
+    fn for_path(
+        &self,
+        path: &Path,
+        names_stamp: u64,
+        resolve_project_key: &mut impl FnMut(&str) -> String,
+    ) -> ParsedSessionSummary {
         let mut parsed = self.parsed.as_ref().clone();
         // PathBuf equality can collapse different literal spellings. Never return
         // another spelling from the cache as the identity of this catalog row.
         if path.to_str() != Some(parsed.summary.file_path.as_str()) {
             parsed.summary.file_path = path.to_string_lossy().into_owned();
         }
+        // The journal stamp and the title index do not track cwd symlink or
+        // junction targets. Resolve against the current filesystem (or this
+        // scan's first resolution of the exact literal cwd).
+        parsed.summary.project_key = resolve_project_key(&parsed.summary.cwd);
         if self.thread_names_stamp != names_stamp {
-            // Index changes used to reparse the file, including resolving cwd aliases.
-            // Keep that identity refresh outside the cache lock without reading JSONL.
-            parsed.summary.project_key = path_key(&parsed.summary.cwd);
             let refreshed = Arc::new(parsed.clone());
             let mut cache = session_summary_cache()
                 .lock()
@@ -151,6 +157,16 @@ fn parse_session_cached(
     thread_names: &HashMap<String, String>,
     names_stamp: u64,
 ) -> Result<Option<SessionSummary>, String> {
+    // Direct lookups (including ordinary Resume) never reuse a scan's resolution.
+    parse_session_cached_with_project_key(path, thread_names, names_stamp, &mut path_key)
+}
+
+fn parse_session_cached_with_project_key(
+    path: &Path,
+    thread_names: &HashMap<String, String>,
+    names_stamp: u64,
+    resolve_project_key: &mut impl FnMut(&str) -> String,
+) -> Result<Option<SessionSummary>, String> {
     let stamp = session_file_stamp(path)?;
     let cached = session_summary_cache()
         .lock()
@@ -163,11 +179,13 @@ fn parse_session_cached(
         fs::File::open(path)
             .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
         return Ok(Some(
-            cached.for_path(path, names_stamp).with_names(thread_names),
+            cached
+                .for_path(path, names_stamp, resolve_project_key)
+                .with_names(thread_names),
         ));
     }
 
-    let mut parsed = read_session_summary(path)?;
+    let mut parsed = read_session_summary(path, resolve_project_key)?;
     if let Some(parsed) = parsed.as_mut() {
         // Reuse the discovery stamp; no extra file reads or directory traversal.
         parsed.summary.file_size_bytes = Some(stamp.size);
@@ -5645,6 +5663,19 @@ fn scan_sessions(root: &Path) -> Result<SessionScan, String> {
     scan_sessions_with_mode(root, true)
 }
 
+// Use literal cwd as the key: distinct spellings must each resolve independently.
+// The owner of this map is one scan, never the persistent summary cache.
+fn scan_project_key(keys: &mut HashMap<String, String>, cwd: &str) -> String {
+    if let Some(key) = keys.get(cwd) {
+        return key.clone();
+    }
+    #[cfg(test)]
+    TEST_SCAN_PROJECT_KEY_RESOLUTIONS.set(TEST_SCAN_PROJECT_KEY_RESOLUTIONS.get() + 1);
+    let key = path_key(cwd);
+    keys.insert(cwd.to_owned(), key.clone());
+    key
+}
+
 fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<SessionScan, String> {
     match fs::metadata(root) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -5691,11 +5722,18 @@ fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<Session
         .collect::<HashSet<_>>();
     let thread_names = load_codex_thread_names();
     let names_stamp = thread_names_stamp(&thread_names);
+    let mut project_keys = HashMap::new();
+    let mut resolve_project_key = |cwd: &str| scan_project_key(&mut project_keys, cwd);
     for path in files {
         if blocked.contains(&path) {
             continue;
         }
-        match parse_session_cached(&path, &thread_names, names_stamp) {
+        match parse_session_cached_with_project_key(
+            &path,
+            &thread_names,
+            names_stamp,
+            &mut resolve_project_key,
+        ) {
             Ok(Some(session)) => scan.sessions.push(session),
             result => {
                 let message = match result {
@@ -5893,17 +5931,37 @@ fn parse_session_with_names(
     path: &Path,
     thread_names: &HashMap<String, String>,
 ) -> Result<Option<SessionSummary>, String> {
-    Ok(read_session_summary(path)?.map(|parsed| parsed.with_names(thread_names)))
+    Ok(read_session_summary(path, &mut path_key)?.map(|parsed| parsed.with_names(thread_names)))
 }
 
-fn read_session_summary(path: &Path) -> Result<Option<ParsedSessionSummary>, String> {
+fn read_session_summary(
+    path: &Path,
+    resolve_project_key: &mut impl FnMut(&str) -> String,
+) -> Result<Option<ParsedSessionSummary>, String> {
     let regions = read_transcript_regions(
         path,
         SESSION_SUMMARY_REGION_BYTES,
         SESSION_SUMMARY_REGION_BYTES,
         true,
     )?;
-    parse_session_regions(path, &regions)
+    parse_session_regions_with_project_key(path, &regions, resolve_project_key)
+}
+
+// A selected ordinary Resume must authorize the current journal, not a
+// discovery cache entry whose size and modification time may have been reused.
+// Keep the existing bounded summary grammar, without a title-index overlay.
+pub(crate) fn read_resume_project_key_from_file(
+    path: &Path,
+    file: &mut fs::File,
+) -> Result<Option<String>, String> {
+    let regions = read_transcript_regions_from_file(
+        file,
+        path,
+        SESSION_SUMMARY_REGION_BYTES,
+        SESSION_SUMMARY_REGION_BYTES,
+        true,
+    )?;
+    Ok(parse_session_regions(path, &regions)?.map(|parsed| parsed.summary.project_key))
 }
 
 fn transcript_snapshot_end(regions: &TranscriptRegions) -> u64 {
@@ -5920,6 +5978,14 @@ fn transcript_snapshot_end(regions: &TranscriptRegions) -> u64 {
 fn parse_session_regions(
     path: &Path,
     regions: &TranscriptRegions,
+) -> Result<Option<ParsedSessionSummary>, String> {
+    parse_session_regions_with_project_key(path, regions, &mut path_key)
+}
+
+fn parse_session_regions_with_project_key(
+    path: &Path,
+    regions: &TranscriptRegions,
+    resolve_project_key: &mut impl FnMut(&str) -> String,
 ) -> Result<Option<ParsedSessionSummary>, String> {
     #[derive(serde::Deserialize)]
     struct RecordType<'a> {
@@ -6138,7 +6204,7 @@ fn parse_session_regions(
             .or(fallback_title)
             .unwrap_or_else(|| "Новая сессия".to_owned()),
         pinned_title: None,
-        project_key: path_key(&cwd),
+        project_key: resolve_project_key(&cwd),
         cwd,
         file_path: path.to_string_lossy().into_owned(),
         file_size_bytes: None,
@@ -6777,10 +6843,37 @@ static CODEX_INDEX_CACHE: LazyLock<Mutex<Option<CachedCodexIndex>>> =
 #[cfg(test)]
 thread_local! {
     static TEST_TRANSCRIPT_REGION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_SCAN_PROJECT_KEY_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // A per-test-thread seam avoids consulting the real user profile or sharing
     // a process-wide environment override with concurrently running tests.
     static TEST_CODEX_THREAD_NAMES: std::cell::RefCell<Option<HashMap<String, String>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct IsolatedCodexThreadNames(Option<HashMap<String, String>>);
+
+#[cfg(test)]
+impl IsolatedCodexThreadNames {
+    pub(crate) fn new() -> Self {
+        Self(TEST_CODEX_THREAD_NAMES.with(|names| names.replace(Some(HashMap::new()))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for IsolatedCodexThreadNames {
+    fn drop(&mut self) {
+        TEST_CODEX_THREAD_NAMES.with(|names| {
+            names.replace(self.0.take());
+        });
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn lock_session_cache_for_test() -> std::sync::MutexGuard<'static, ()> {
+    IMPORT_TRANSACTION_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
 }
 
 fn load_codex_thread_names() -> HashMap<String, String> {
@@ -6893,6 +6986,7 @@ impl IfEmpty for String {
 
 #[cfg(test)]
 mod tests {
+    use super::IsolatedCodexThreadNames;
     use super::{
         apply_handoff_title_pins, apply_session_primary_provider_pin, apply_session_title_pin,
         atomic_write_file, atomic_write_file_with, atomic_write_private_file, build_workspaces,
@@ -6918,22 +7012,6 @@ mod tests {
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
-
-    struct IsolatedCodexThreadNames(Option<HashMap<String, String>>);
-
-    impl IsolatedCodexThreadNames {
-        fn new() -> Self {
-            Self(super::TEST_CODEX_THREAD_NAMES.with(|names| names.replace(Some(HashMap::new()))))
-        }
-    }
-
-    impl Drop for IsolatedCodexThreadNames {
-        fn drop(&mut self) {
-            super::TEST_CODEX_THREAD_NAMES.with(|names| {
-                names.replace(self.0.take());
-            });
-        }
-    }
 
     #[test]
     fn tab_title_pin_verifies_unique_catalog_entry_and_uncached_current_header() {
@@ -9071,7 +9149,10 @@ mod tests {
         ];
         for (len, level, configured) in [(4, None, None), (5, Some("medium"), Some("auto"))] {
             fs::write(&path, format!("{}\n", rows[..len].join("\n"))).unwrap();
-            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            let summary = super::read_session_summary(&path, &mut path_key)
+                .unwrap()
+                .unwrap()
+                .summary;
             assert_eq!(summary.model.as_deref(), Some("test/primary"));
             assert_eq!(summary.thinking_level.as_deref(), level);
             assert_eq!(summary.configured_thinking_level.as_deref(), configured);
@@ -9102,7 +9183,10 @@ mod tests {
                 "{{\"type\":\"model_change\",\"id\":\"m\",\"parentId\":\"p\",\"model\":\"test/new\",{}}}\n",
                 "{{\"type\":\"thinking_level_change\",\"id\":\"t\",\"parentId\":\"m\",\"thinkingLevel\":\"high\"}}\n"
             ), fields)).unwrap();
-            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            let summary = super::read_session_summary(&path, &mut path_key)
+                .unwrap()
+                .unwrap()
+                .summary;
             assert_eq!(summary.model.as_deref(), Some(expected), "{fields}");
             assert_eq!(summary.historical_retry_effort, expected == "test/old");
         }
@@ -9135,7 +9219,10 @@ mod tests {
                 rows.join("\n")
             );
             fs::write(&path, &bytes).unwrap();
-            let summary = super::read_session_summary(&path).unwrap().unwrap().summary;
+            let summary = super::read_session_summary(&path, &mut path_key)
+                .unwrap()
+                .unwrap()
+                .summary;
             assert_eq!(summary.configured_thinking_level.as_deref(), Some(expected));
             assert_eq!(summary.historical_retry_effort, marker);
             assert!(!summary.selection_truncated);
@@ -9371,6 +9458,133 @@ mod tests {
         assert_eq!(super::TEST_TRANSCRIPT_REGION_READS.get(), warm);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn session_summary_cache_refreshes_path_identity_without_index_change() {
+        use std::os::unix::fs::symlink;
+
+        let _guard = super::lock_session_cache_for_test();
+        let _names = IsolatedCodexThreadNames::new();
+        let root = tempfile::tempdir().unwrap();
+        let alias = root.path().join("alias");
+        let project_a = root.path().join("project-a");
+        let project_b = root.path().join("project-b");
+        fs::create_dir(&project_a).unwrap();
+        fs::create_dir(&project_b).unwrap();
+        symlink(&project_a, &alias).unwrap();
+        let path = root.path().join("session.jsonl");
+        let header = serde_json::json!({
+            "type":"session", "version":3, "id":"fixture",
+            "timestamp":"2026-11-29T15:00:00.000Z", "cwd":alias
+        });
+        let original = format!("{header}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"Synthetic\"}}}}\n");
+        fs::write(&path, &original).unwrap();
+        let stamp = super::session_file_stamp(&path).unwrap();
+        let first = parse_session(&path).unwrap().unwrap();
+        assert_eq!(first.project_key, path_key(project_a.to_str().unwrap()));
+        assert_eq!(first.cwd, alias.to_str().unwrap());
+        let warm = super::TEST_TRANSCRIPT_REGION_READS.get();
+        fs::remove_file(&alias).unwrap();
+        symlink(&project_b, &alias).unwrap();
+        assert!(super::session_file_stamp(&path).unwrap() == stamp);
+        assert!(super::load_codex_thread_names().is_empty());
+        let expected = path_key(project_b.to_str().unwrap());
+        assert_eq!(path_key(alias.to_str().unwrap()), expected);
+        // An uncached parse has always used the current alias target.
+        let fresh = parse_session_with_names(&path, &HashMap::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(fresh.project_key, expected);
+        let fresh_reads = super::TEST_TRANSCRIPT_REGION_READS.get();
+        assert_eq!(fresh_reads, warm + 1);
+        let cached = parse_session(&path).unwrap().unwrap();
+        assert_eq!(
+            cached.project_key, expected,
+            "warm summary must use current cwd identity"
+        );
+        assert_eq!(cached.cwd, first.cwd);
+        assert_eq!(cached.file_path, first.file_path);
+        assert_eq!(cached.title, first.title);
+        assert_eq!(super::TEST_TRANSCRIPT_REGION_READS.get(), fresh_reads);
+        let settings = AppSettings {
+            recent_workspaces: vec![alias.to_str().unwrap().to_owned()],
+            ..AppSettings::default()
+        };
+        let workspaces = build_workspaces(&[cached], &settings);
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[0].key, expected);
+        assert_eq!(workspaces[0].session_count, 1);
+        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        assert!(super::session_file_stamp(&path).unwrap() == stamp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_summary_cache_scan_resolves_each_literal_cwd_once_per_scan() {
+        use std::os::unix::fs::symlink;
+
+        let _names = IsolatedCodexThreadNames::new();
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        let alias = root.path().join("alias");
+        let project_a = root.path().join("project-a");
+        let project_b = root.path().join("project-b");
+        for directory in [&sessions, &project_a, &project_b] {
+            fs::create_dir(directory).unwrap();
+        }
+        symlink(&project_a, &alias).unwrap();
+        let a = path_key(project_a.to_str().unwrap());
+        let b = path_key(project_b.to_str().unwrap());
+        for index in 0..320 {
+            let cwd = if index == 319 { &project_b } else { &alias };
+            let header = serde_json::json!({
+                "type":"session", "version":3, "id":format!("fixture-{index}"),
+                "timestamp":"2026-11-29T15:00:00.000Z", "cwd":cwd
+            });
+            fs::write(
+                sessions.join(format!("{index}.jsonl")),
+                format!("{header}\n"),
+            )
+            .unwrap();
+        }
+        let count = || super::TEST_SCAN_PROJECT_KEY_RESOLUTIONS.get();
+        let reads = || super::TEST_TRANSCRIPT_REGION_READS.get();
+        let before = count();
+        let reads_before = reads();
+        let first = super::scan_sessions_with_mode(&sessions, false).unwrap();
+        assert_eq!(first.sessions.len(), 320);
+        assert!(first.warnings.is_empty());
+        assert_eq!(
+            first
+                .sessions
+                .iter()
+                .filter(|row| row.project_key == a)
+                .count(),
+            319
+        );
+        assert_eq!(
+            first
+                .sessions
+                .iter()
+                .filter(|row| row.project_key == b)
+                .count(),
+            1
+        );
+        assert_eq!(count() - before, 2);
+        let first_reads = reads() - reads_before;
+        fs::remove_file(&alias).unwrap();
+        symlink(&project_b, &alias).unwrap();
+        let reads_after_first = reads();
+        let second = super::scan_sessions_with_mode(&sessions, false).unwrap();
+        assert_eq!(second.sessions.len(), 320);
+        assert!(second.warnings.is_empty());
+        assert!(second.sessions.iter().all(|row| row.project_key == b));
+        assert_eq!(count() - before, 4);
+        // Other test threads can evict cache entries between scans. Do not
+        // require warm region-read counts here; direct locked cache tests do.
+        println!("scan project-key resolutions: 2 + 2 for 320 + 320 rows; region reads: {first_reads} + {}", reads() - reads_after_first);
+    }
+
     #[test]
     fn session_summary_cache_does_not_retain_oversized_codex_keys() {
         let _guard = IMPORT_TRANSACTION_LOCK
@@ -9419,7 +9633,7 @@ mod tests {
         let pending = super::session_summary_cache().lock().unwrap()[&path].clone();
         write("replacement");
         // Finish a delayed hit after another caller has replaced the cache entry.
-        pending.for_path(&path, stamp.wrapping_add(1));
+        pending.for_path(&path, stamp.wrapping_add(1), &mut path_key);
         let cache = super::session_summary_cache().lock().unwrap();
         assert_eq!(cache[&path].parsed.summary.id, "replacement");
         assert_eq!(cache[&path].thread_names_stamp, stamp);
