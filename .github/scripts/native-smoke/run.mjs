@@ -98,7 +98,8 @@ async function seed() {
   const workspace = file('workspace')
   await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
     lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
-    desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {} }), { flag: 'wx' })
+    desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {},
+    ...(env.SCENARIO === 'SettingsFonts' ? { appFontFamily: 'sans-serif', terminalFontFamily: 'monospace' } : {}) }), { flag: 'wx' })
   for (const [title, text] of [
     ['Cobalt report', '## Native report\n\n```js\n' + codeBlock + '```\n\n| Name | Count |\n| --- | --- |\n| Pear | 42 |'],
     ['Amber notes', 'Unrelated saved text'],
@@ -239,16 +240,77 @@ async function markdown() {
   return { heading: true, fencedCode: true, table: true, clipboard: true }
 }
 
-async function preferences() {
+async function preferences(withFonts = false) {
   const toggle = '#completed-answers-expand-fill'
+  const saveButton = '.workspace-settings-footer .settings-actions .primary'
+  const fonts = [
+    { name: 'app', tab: '#settings-tab-general', field: '#app-font-family', key: 'appFontFamily', canonical: 'sans-serif' },
+    { name: 'terminal', tab: '#settings-tab-behavior', field: '#terminal-font-family', key: 'terminalFontFamily', canonical: 'monospace' },
+  ]
+  const fontProof = {}
+  let saveClicks = 0, closedWithoutDiscard = false
+  const canonicalFontsOnDisk = async () => {
+    const actual = JSON.parse(await readFile(settings, 'utf8'))
+    return fonts.every(({ key, canonical }) => actual[key] === canonical) &&
+      Object.fromEntries(fonts.map(({ name, key }) => [name, actual[key]]))
+  }
+  const fontValue = (code, field, value, guard = 'true') =>
+    wait(code, `${query(field)}?.value === ${JSON.stringify(value)} && (${guard}) && ${query(field)}.value`)
+  const readCleanFonts = async (code, stage) => {
+    for (const { name, tab, field, canonical } of fonts) {
+      await click(tab)
+      const observed = await wait(code, `(() => {
+        const input = ${query(field)}
+        const clean = ${query(saveButton)}?.disabled === true &&
+          !${query('.settings-draft-review')} && !${query('.settings-save-error')}
+        return input?.value === ${JSON.stringify(canonical)} && clean && { value: input.value, clean }
+      })()`)
+      fontProof[name][stage] = observed.value
+      fontProof[name][stage === 'acknowledged' ? 'cleanAfterSave' : 'cleanAfterRestart'] = observed.clean
+    }
+  }
   await click('.topbar-settings')
   await click('#settings-tab-general')
   await wait('initial-option', `${visible(toggle)} && !${query(toggle)}.checked`)
+  if (withFonts) {
+    const baselineDisk = await until('initial-option', canonicalFontsOnDisk)
+    await wait('initial-option', `${query(saveButton)}.disabled`)
+    for (const { name, tab, field, canonical } of fonts) {
+      await click(tab)
+      const baseline = await fontValue('initial-option', field, canonical)
+      await click(field)
+      const focusedEnd = await wait('input-focused', `(() => {
+        const input = ${query(field)}
+        return document.hasFocus() && document.activeElement === input &&
+          input.selectionStart === input.value.length && input.selectionEnd === input.value.length
+      })()`)
+      await host.text(' ')
+      await fontValue('option-changed', field, canonical + ' ',
+        `document.activeElement === ${query(field)} && !${query(saveButton)}.disabled`)
+      fontProof[name] = { baseline, baselineDisk: baselineDisk[name], focusedEnd }
+    }
+    await click('#settings-tab-general')
+  }
   await click(toggle)
   await wait('option-changed', `${query(toggle)}.checked`)
-  await click('.workspace-settings-footer .settings-actions .primary')
+  if (withFonts) {
+    // Revisit both fields after blur and before the original, single Save.
+    for (const { name, tab, field, canonical } of [...fonts].reverse()) {
+      await click(tab)
+      fontProof[name].raw = await fontValue('option-changed', field, canonical + ' ')
+    }
+  }
+  await click(saveButton)
+  ++saveClicks
   await wait('save-acknowledged', `!${query('.settings-save-error')} && ${query('.settings-save-status')}?.textContent.includes('were saved')`)
   await until('option-persisted', async () => JSON.parse(await readFile(settings, 'utf8')).completedAnswersExpandFill === true)
+  if (withFonts) {
+    await readCleanFonts('save-acknowledged', 'acknowledged')
+    const persisted = await until('option-persisted', canonicalFontsOnDisk)
+    for (const { name } of fonts) fontProof[name].persisted = persisted[name]
+    await click('.workspace-settings .settings-header .icon-button')
+    closedWithoutDiscard = await wait('settings-closed', `!${query('.workspace-settings')} && !${query('#settings-discard-title')}`)
+  }
   record('saved-on-disk')
   const previous = host.pid
   await host.stop()
@@ -258,11 +320,17 @@ async function preferences() {
   await click('.topbar-settings')
   await click('#settings-tab-general')
   await wait('option-after-restart', `${visible(toggle)} && ${query(toggle)}.checked`)
+  if (withFonts) {
+    await readCleanFonts('option-after-restart', 'restarted')
+    await click('#settings-tab-general')
+    await wait('option-after-restart', `${visible(toggle)} && ${query(toggle)}.checked`)
+  }
   await host.evaluate(`${query(toggle)}.scrollIntoView({block:'center',behavior:'instant'})`)
   await capture('settings-restarted')
   await host.key('Escape')
   await wait('settings-closed', `!${query('.workspace-settings')}`)
-  return { restarted: true, completedAnswersExpandFill: true }
+  return { restarted: true, completedAnswersExpandFill: true,
+    ...(withFonts ? { saveClicks, closedWithoutDiscard, fonts: fontProof } : {}) }
 }
 
 async function resume() {
@@ -369,6 +437,7 @@ try {
     }
   }
   if (selected('Settings')) await run('Settings', preferences)
+  if (env.SCENARIO === 'SettingsFonts') await run('SettingsFonts', () => preferences(true))
   if (selected('Navigation')) await run('Navigation', navigation)
   if (selected('Terminal')) {
     if (selected('Navigation')) {

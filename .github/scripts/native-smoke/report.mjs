@@ -8,8 +8,10 @@ import { crc32, inflateSync } from 'node:zlib'
 import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
+const scenarioNames = [...all, 'SettingsFonts']
 const plans = { all, Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
-  Interface: ['Interface'], Settings: ['Settings'], Navigation: ['Navigation'], Terminal: ['Terminal'] }
+  Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
+  Navigation: ['Navigation'], Terminal: ['Terminal'] }
 
 export function beginScenario(result, name) {
   if (!Object.hasOwn(plans, result.requested) || !plans[result.requested].includes(name) || Object.hasOwn(result.scenarios, name)) {
@@ -21,6 +23,11 @@ export function beginScenario(result, name) {
 export function completeScenarios({ requested, scenarios }, steps) {
   if (typeof requested !== 'string' || !Object.hasOwn(plans, requested) || !scenarios || typeof scenarios !== 'object' || Array.isArray(scenarios)) return false
   const expected = plans[requested]
+  if (requested === 'SettingsFonts') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    if (!isDeepStrictEqual(route, ['fixture', 'launch', 'SettingsFonts', 'saved-on-disk', 'SettingsFonts-passed'])) return false
+  }
   const pending = new Set(expected)
   const active = new Set()
   for (const [index, row] of steps.entries()) {
@@ -67,7 +74,7 @@ export function failureCode(message) {
   return codes.has(message) ? message : 'native-operation'
 }
 
-const events = new Set([...codes, ...all, ...all.map(name => name + '-passed')])
+const events = new Set([...codes, ...scenarioNames, ...scenarioNames.map(name => name + '-passed')])
 export function cleanSteps(raw) {
   const steps = []
   if (!Array.isArray(raw)) return steps
@@ -94,13 +101,22 @@ const observations = {
   Markdown: { heading: true, fencedCode: true, table: true, clipboard: true },
   Resume: { selection: 'Cobalt report', exactResumePath: true },
   Settings: { restarted: true, completedAnswersExpandFill: true },
+  SettingsFonts: { restarted: true, completedAnswersExpandFill: true, saveClicks: 1, closedWithoutDiscard: true,
+    fonts: {
+      app: { baseline: 'sans-serif', baselineDisk: 'sans-serif', focusedEnd: true, raw: 'sans-serif ',
+        acknowledged: 'sans-serif', cleanAfterSave: true, persisted: 'sans-serif',
+        restarted: 'sans-serif', cleanAfterRestart: true },
+      terminal: { baseline: 'monospace', baselineDisk: 'monospace', focusedEnd: true, raw: 'monospace ',
+        acknowledged: 'monospace', cleanAfterSave: true, persisted: 'monospace',
+        restarted: 'monospace', cleanAfterRestart: true },
+    } },
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
 
-function cleanScenarios(raw) {
+function cleanScenarios(raw, requested) {
   const scenarios = {}
-  for (const name of all) {
+  for (const name of requested === 'SettingsFonts' ? ['SettingsFonts'] : all) {
     const item = raw?.[name]
     if (!item) continue
     if (item.status !== 'passed') {
@@ -108,6 +124,11 @@ function cleanScenarios(raw) {
       continue
     }
     const passed = { status: 'passed' }
+    if (name === 'SettingsFonts') {
+      const expected = { status: 'passed', ...observations.SettingsFonts }
+      scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
+      continue
+    }
     if (name === 'Interface') {
       if (Array.isArray(item.sizes) && item.sizes.length === 2 && item.sizes.every(size =>
         Number.isSafeInteger(size?.width) && Number.isSafeInteger(size?.height))) {
@@ -123,7 +144,8 @@ function cleanScenarios(raw) {
 
 const captures = {
   Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
-  Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], Navigation: ['navigation-focus.png'],
+  Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
+  Navigation: ['navigation-focus.png'],
   Terminal: ['terminal-unicode-exit.png'],
 }
 const images = Object.keys(regions).map(name => name + '.png')
@@ -230,7 +252,7 @@ export function finalize(env, outcome) {
   }
   const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   if (bound) {
-    result.scenarios = cleanScenarios(raw.scenarios)
+    result.scenarios = cleanScenarios(raw.scenarios, env.SCENARIO)
     if (measuredScenes(env.SCENARIO).length && raw.visual) {
       result.visual = {}
       for (const name of measuredScenes(env.SCENARIO)) {
@@ -255,6 +277,8 @@ export function finalize(env, outcome) {
   else if (!completeScenarios(raw, steps)) failure = 'scenario-contract'
   else if (!report.canonical || !completeEvidence(result) || !isDeepStrictEqual(raw, { ...result, status: 'passed' })) failure = 'result-invalid'
   if (failure) {
+    // The opt-in receipt describes one completed route, never partial positive proof.
+    if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
     result.failure = failure
     if (steps.at(-1)?.step !== failure) steps.push({ step: failure })
   } else result.status = 'passed'
