@@ -2081,6 +2081,157 @@ describe("SettingsPanel configuration generations", () => {
     expect(loadOmpConfigMock).not.toHaveBeenCalled()
   })
 
+  const defaultAppFontFamily =
+    'Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif'
+  const defaultTerminalFontFamily =
+    '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", "Fira Code", Consolas, monospace'
+
+  it.each([
+    ["ru", "app-font-family", "appFontFamily", "general", "Inter", "Inter ", "Inter"],
+    ["en", "app-font-family", "appFontFamily", "general", "Inter", "Inter ", "Inter"],
+    ["zh", "app-font-family", "appFontFamily", "general", "Inter", "Inter ", "Inter"],
+    [
+      "ru",
+      "terminal-font-family",
+      "terminalFontFamily",
+      "behavior",
+      "Cascadia Mono",
+      "Cascadia Mono ",
+      "Cascadia Mono",
+    ],
+    [
+      "en",
+      "app-font-family",
+      "appFontFamily",
+      "general",
+      defaultAppFontFamily,
+      "",
+      defaultAppFontFamily,
+    ],
+    [
+      "zh",
+      "terminal-font-family",
+      "terminalFontFamily",
+      "behavior",
+      defaultTerminalFontFamily,
+      " ",
+      defaultTerminalFontFamily,
+    ],
+    ["ru", "app-font-family", "appFontFamily", "general", "Inter", "", defaultAppFontFamily],
+    [
+      "en",
+      "terminal-font-family",
+      "terminalFontFamily",
+      "behavior",
+      "Cascadia Mono",
+      "",
+      defaultTerminalFontFamily,
+    ],
+  ] as const)(
+    "reconciles an acknowledged normalized font in %s (%s / %s / %s: %j → draft %j → ACK %j)",
+    async (language, id, key, tab, initialFont, draft, canonical) => {
+      const initial = { ...settings, language, [key]: initialFont }
+      const nextRuntime = { ...runtime, language }
+      const committed = { ...initial, [key]: canonical }
+      await renderPanel(nextRuntime, initial, true, ompConfig)
+      act(() => container.querySelector<HTMLButtonElement>(`#settings-tab-${tab}`)!.click())
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      const input = container.querySelector<HTMLInputElement>(`#${id}`)!
+      expect(input.value).toBe(initialFont)
+      expect(save.disabled).toBe(true)
+      changeField(`#${id}`, draft)
+      expect(input.value).toBe(draft)
+      expect(save.disabled).toBe(false)
+      saveSettingsBundleMock.mockResolvedValueOnce(saveResult(null, nextRuntime, committed))
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock).toHaveBeenCalledOnce()
+      expect(saveSettingsBundleMock.mock.lastCall![0].update[key]).toBe(draft)
+      expect(onSaved).toHaveBeenCalledOnce()
+      expect(onError).not.toHaveBeenCalled()
+      expect(container.querySelector(".settings-save-error")).toBeNull()
+      expect(container.querySelector(".settings-save-status")?.textContent).toBe(
+        t(language, "settingsSaveSucceeded"),
+      )
+      // App publishes a fresh bootstrap snapshot even when the field's baseline is unchanged.
+      await renderPanel(nextRuntime, { ...committed }, true, ompConfig)
+      expect(container.querySelector<HTMLInputElement>(`#${id}`)!.value).toBe(canonical)
+      expect(save.disabled).toBe(true)
+      expect(container.querySelector(".settings-draft-review")).toBeNull()
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>(".settings-header .icon-button")!.click(),
+      )
+      expect(container.querySelector(".workspace-settings")).toBeNull()
+      expect(container.querySelector("#settings-discard-title")).toBeNull()
+      expect(saveSettingsBundleMock).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each([
+    ["general", "app-font-family", "Inter ", "behavior", "terminal-font-family", "Cascadia Mono"],
+    ["behavior", "terminal-font-family", "Cascadia Mono ", "general", "app-font-family", "Inter"],
+  ] as const)(
+    "reconciles a normalized font independently of a later ABA edit in %s",
+    async (lateTab, lateId, lateDraft, otherTab, otherId, otherCanonical) => {
+      const pending = deferred<SettingsSavePayload>()
+      saveSettingsBundleMock.mockReturnValueOnce(pending.promise)
+      await renderPanel(runtime, settings, true, ompConfig)
+      const openTab = (tab: string) =>
+        act(() => container.querySelector<HTMLButtonElement>(`#settings-tab-${tab}`)!.click())
+      openTab("general")
+      changeField("#app-font-family", "Inter ")
+      openTab("behavior")
+      changeField("#terminal-font-family", "Cascadia Mono ")
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      act(() => save.click())
+      expect(saveSettingsBundleMock.mock.lastCall![0].update).toMatchObject({
+        appFontFamily: "Inter ",
+        terminalFontFamily: "Cascadia Mono ",
+      })
+      openTab(lateTab)
+      changeField(`#${lateId}`, "New font")
+      changeField(`#${lateId}`, lateDraft)
+      await act(async () => pending.resolve(saveResult(null, runtime, { ...settings })))
+      await renderPanel(runtime, { ...settings }, true, ompConfig)
+      expect(container.querySelector<HTMLInputElement>(`#${lateId}`)!.value).toBe(lateDraft)
+      expect(save.disabled).toBe(false)
+      openTab(otherTab)
+      expect(container.querySelector<HTMLInputElement>(`#${otherId}`)!.value).toBe(otherCanonical)
+      openTab(lateTab)
+      expect(container.querySelector<HTMLInputElement>(`#${lateId}`)!.value).toBe(lateDraft)
+      saveSettingsBundleMock.mockResolvedValueOnce(saveResult(null, runtime, { ...settings }))
+      await act(async () => save.click())
+      await renderPanel(runtime, { ...settings }, true, ompConfig)
+      expect(container.querySelector<HTMLInputElement>(`#${lateId}`)!.value).toBe(lateDraft.trim())
+      expect(save.disabled).toBe(true)
+      expect(onSaved).toHaveBeenCalledTimes(2)
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(2)
+      expect(onError).not.toHaveBeenCalled()
+    },
+  )
+
+  it("keeps an unacknowledged normalized font draft until a successful explicit retry", async () => {
+    saveSettingsBundleMock.mockRejectedValueOnce(new Error("Synthetic font save failure"))
+    await renderPanel(runtime, settings, true, ompConfig)
+    changeField("#app-font-family", "Inter ")
+    const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+    await act(async () => save.click())
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(container.querySelector(".settings-save-error")?.textContent).toContain(
+      "Synthetic font save failure",
+    )
+    expect(container.querySelector<HTMLInputElement>("#app-font-family")!.value).toBe("Inter ")
+    expect(save.disabled).toBe(false)
+    expect(saveSettingsBundleMock).toHaveBeenCalledOnce()
+    saveSettingsBundleMock.mockResolvedValueOnce(saveResult(null, runtime, { ...settings }))
+    await act(async () => save.click())
+    await renderPanel(runtime, { ...settings }, true, ompConfig)
+    expect(container.querySelector<HTMLInputElement>("#app-font-family")!.value).toBe("Inter")
+    expect(container.querySelector(".settings-save-error")).toBeNull()
+    expect(save.disabled).toBe(true)
+    expect(onSaved).toHaveBeenCalledOnce()
+    expect(saveSettingsBundleMock).toHaveBeenCalledTimes(2)
+  })
+
   const savedRole = "synthetic/chosen"
   const pendingConfig: OmpConfigSnapshot = {
     ...ompConfig,

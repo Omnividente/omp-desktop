@@ -1568,8 +1568,16 @@ export function SettingsPanel({
       configRuntimeRef.current = nextRuntime
       if (!disposedRef.current) {
         for (const [field, revision] of submittedDraftRevisions) {
-          if (generalDraftRevisionsRef.current.get(field) === revision)
+          if (generalDraftRevisionsRef.current.get(field) === revision) {
+            // The backend may normalize a font draft back to its existing saved value.
+            // Reconcile only the acknowledged revision, even if the prop baseline is unchanged.
+            if (field === "app-font-family") {
+              setAppFontFamily(result.bootstrap.settings.appFontFamily)
+            } else if (field === "terminal-font-family") {
+              setTerminalFontFamily(result.bootstrap.settings.terminalFontFamily)
+            }
             generalDraftRevisionsRef.current.delete(field)
+          }
         }
       }
       onSaved(result, saveGeneration)
