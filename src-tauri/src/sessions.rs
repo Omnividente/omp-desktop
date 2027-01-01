@@ -4197,6 +4197,9 @@ fn transcript_entry_with_timing(
                 answer_timing: None,
             })
         }
+        "custom" if value.get("customType").and_then(Value::as_str) == Some("shake-delta-v1") => {
+            transcript_shake_marker(value, line_index, &id, timestamp)
+        }
         "custom" | "custom_message" => {
             let custom_type = value
                 .get("customType")
@@ -4247,6 +4250,73 @@ fn transcript_entry_with_timing(
         }
         _ => None,
     }
+}
+
+fn transcript_shake_marker(
+    value: &Value,
+    line_index: usize,
+    id: &str,
+    timestamp: String,
+) -> Option<TranscriptEntry> {
+    // OMP stores model-only reductions as custom/shake-delta-v1. The
+    // optional marker, not the replay operations, is its transcript record.
+    let marker = value.get("data")?.as_object()?.get("marker")?.as_object()?;
+    let is_method = |method: &Value| {
+        matches!(
+            method.as_str(),
+            Some(
+                "remote" | "snapcompact" | "handoff" | "soft" | "spotlight" | "shake" | "smolscan"
+            )
+        )
+    };
+    let method = marker.get("method").filter(|method| is_method(method))?;
+    if !matches!(
+        marker.get("trigger")?.as_str(),
+        Some("idle-timer" | "cold-resume" | "model-switch" | "shake")
+    ) || marker
+        .get("fallbackFrom")
+        .is_some_and(|method| !is_method(method))
+    {
+        return None;
+    }
+    // Mirror OMP's nonnegative JS safe-integer marker predicate; zero is
+    // valid, but the existing reader only displays strictly positive counts.
+    let token_count = |value: &Value| {
+        let n = value.as_f64()?;
+        ((0.0..=((1u64 << 53) - 1) as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
+    };
+    let optional_count = |key| match marker.get(key) {
+        Some(value) => Some(Some(token_count(value)?)),
+        None => Some(None),
+    };
+    let before = token_count(marker.get("tokensBefore")?)?;
+    let after = optional_count("tokensAfter")?;
+    let _ = optional_count("tokensFreed")?;
+    Some(TranscriptEntry {
+        id: format!("compaction-{line_index}-{id}"),
+        timestamp,
+        role: "system".to_owned(),
+        text: String::new(),
+        dialogue_text: None,
+        bookmarkable: false,
+        answer_outcome: None,
+        has_audio: false,
+        category: TranscriptEntryCategory::Compaction,
+        kind: None,
+        recorded_model_event: None,
+        answer_timing: None,
+        context_tokens_before: (before > 0).then_some(before),
+        context_tokens_after: after.filter(|n| *n > 0),
+        compaction_method: match method.as_str() {
+            Some("remote") => Some(TranscriptCompactionMethod::Remote),
+            Some("snapcompact") => Some(TranscriptCompactionMethod::Snapcompact),
+            Some("handoff") => Some(TranscriptCompactionMethod::Handoff),
+            Some("shake") => Some(TranscriptCompactionMethod::Shake),
+            Some("soft") => Some(TranscriptCompactionMethod::Soft),
+            _ => None,
+        },
+        model: None,
+    })
 }
 
 fn transcript_content_texts(content: Option<&Value>) -> (String, String, bool) {
@@ -10092,6 +10162,227 @@ mod tests {
         );
         value["firstKeptEntryId"] = json!(null);
         assert!(super::transcript_entry_from_value(&value, 6).is_none());
+    }
+
+    #[test]
+    fn transcript_shake_delta_exposes_only_validated_marker_metadata() {
+        use serde_json::json;
+        let mut value = json!({
+            "type":"custom", "customType":"shake-delta-v1", "id":"delta", "parentId":"ancestor",
+            "timestamp":"2027-01-01T00:00:00Z", "content":"DO_NOT_EXPOSE_CONTENT",
+            "data":{
+                "at":1798761600000_u64,
+                "ops":[{"kind":"block","entryId":"DO_NOT_EXPOSE_ENTRY","replacement":"DO_NOT_EXPOSE_EDIT"}],
+                "anchor":{"contextSnapshot":{"text":"DO_NOT_EXPOSE_ANCHOR"}},
+                "marker":{
+                    "method":"shake","trigger":"cold-resume","tokensBefore":128000,
+                    "tokensAfter":64000,"tokensFreed":64000,"fallbackFrom":"spotlight",
+                    "extra":"DO_NOT_EXPOSE_EXTRA"
+                }
+            }
+        });
+        let item = super::transcript_entry_from_value(&value, 4).unwrap();
+        assert_eq!(item.id, "compaction-4-delta");
+        assert_eq!(item.timestamp, "2027-01-01T00:00:00Z");
+        assert_eq!(item.role, "system");
+        assert_eq!(item.category, TranscriptEntryCategory::Compaction);
+        assert!(item.text.is_empty() && item.dialogue_text.is_none() && !item.bookmarkable);
+        assert_eq!(item.context_tokens_before, Some(128000));
+        assert_eq!(item.context_tokens_after, Some(64000));
+        let serialized = serde_json::to_value(&item).unwrap();
+        assert_eq!(serialized["compactionMethod"], "shake");
+        let serialized = serialized.to_string();
+        assert!(!serialized.contains("DO_NOT_EXPOSE") && !serialized.contains("tokensFreed"));
+        assert!(!super::TranscriptEntryFilter::CompletedAnswers.allows(&value));
+        assert!(!super::TranscriptEntryFilter::ComparisonAnswers.allows(&value));
+
+        for method in [
+            "remote",
+            "snapcompact",
+            "handoff",
+            "shake",
+            "soft",
+            "spotlight",
+            "smolscan",
+        ] {
+            value["data"]["marker"]["method"] = json!(method);
+            let item = super::transcript_entry_from_value(&value, 4).unwrap();
+            let serialized = serde_json::to_value(item).unwrap();
+            if matches!(method, "spotlight" | "smolscan") {
+                assert!(serialized.get("compactionMethod").is_none());
+            } else {
+                assert_eq!(serialized["compactionMethod"], method);
+            }
+        }
+        for trigger in ["idle-timer", "cold-resume", "model-switch", "shake"] {
+            value["data"]["marker"]["trigger"] = json!(trigger);
+            assert!(super::transcript_entry_from_value(&value, 4).is_some());
+        }
+
+        // A non-idle pass commonly records no after count, even with known savings.
+        let marker = value["data"]["marker"].as_object_mut().unwrap();
+        marker.remove("tokensAfter");
+        marker.remove("fallbackFrom");
+        marker.insert("tokensBefore".to_owned(), json!(0));
+        let item = super::transcript_entry_from_value(&value, 4).unwrap();
+        assert!(item.context_tokens_before.is_none() && item.context_tokens_after.is_none());
+        value["data"]["marker"]["tokensBefore"] = json!(9007199254740991_u64);
+        value["data"]["marker"]["tokensAfter"] = json!(0);
+        let item = super::transcript_entry_from_value(&value, 4).unwrap();
+        assert_eq!(item.context_tokens_before, Some(9007199254740991));
+        assert!(item.context_tokens_after.is_none());
+        value["data"]["marker"]["tokensBefore"] = json!(1.0);
+        let item = super::transcript_entry_from_value(&value, 4).unwrap();
+        assert_eq!(item.context_tokens_before, Some(1));
+    }
+
+    #[test]
+    fn transcript_shake_delta_hides_markerless_and_invalid_exact_carriers() {
+        use serde_json::json;
+        let value = json!({
+            "type":"custom", "customType":"shake-delta-v1", "id":"delta",
+            "content":"opaque carrier text",
+            "data":{
+                "ops":[{"kind":"prune","entryId":"ancestor","notice":"opaque prune"}],
+                "marker":{"method":"shake","trigger":"shake","tokensBefore":100}
+            }
+        });
+        for data in [
+            json!(null),
+            json!([]),
+            json!("opaque"),
+            json!({"ops":[{"kind":"prune"}]}),
+        ] {
+            let mut candidate = value.clone();
+            candidate["data"] = data;
+            assert!(super::transcript_entry_from_value(&candidate, 1).is_none());
+        }
+        for marker in [json!(null), json!([]), json!("opaque"), json!({})] {
+            let mut candidate = value.clone();
+            candidate["data"]["marker"] = marker;
+            assert!(super::transcript_entry_from_value(&candidate, 1).is_none());
+        }
+        for key in ["method", "trigger", "tokensBefore"] {
+            let mut candidate = value.clone();
+            candidate["data"]["marker"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(super::transcript_entry_from_value(&candidate, 1).is_none());
+        }
+        for (key, invalid) in [
+            ("method", json!("future-method")),
+            ("trigger", json!("future-trigger")),
+            ("fallbackFrom", json!("future-method")),
+            ("fallbackFrom", json!(null)),
+        ] {
+            let mut candidate = value.clone();
+            candidate["data"]["marker"][key] = invalid;
+            assert!(super::transcript_entry_from_value(&candidate, 1).is_none());
+        }
+        for key in ["tokensBefore", "tokensAfter", "tokensFreed"] {
+            for invalid in [
+                json!(-1),
+                json!(1.5),
+                json!(9007199254740992_u64),
+                json!("1"),
+                json!(null),
+                json!(true),
+            ] {
+                let mut candidate = value.clone();
+                candidate["data"]["marker"][key] = invalid;
+                assert!(super::transcript_entry_from_value(&candidate, 1).is_none());
+            }
+        }
+        // Scope is exact: unrelated custom events and custom messages retain their text.
+        for (kind, custom_type) in [
+            ("custom", "shake-delta-v2"),
+            ("custom_message", "shake-delta-v1"),
+        ] {
+            let mut candidate = value.clone();
+            candidate["type"] = json!(kind);
+            candidate["customType"] = json!(custom_type);
+            let item = super::transcript_entry_from_value(&candidate, 1).unwrap();
+            assert_eq!(item.category, TranscriptEntryCategory::Service);
+            assert_eq!(item.text, "opaque carrier text");
+        }
+    }
+
+    #[test]
+    fn transcript_shake_delta_reader_keeps_original_dialogue_and_file_order() {
+        let _names = IsolatedCodexThreadNames::new();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "omp-desktop-shake-transcript-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        let rows = [
+            r#"{"type":"session","version":3,"id":"shake-history","cwd":"/synthetic/project","timestamp":"2027-01-01T00:00:00Z"}"#,
+            r#"{"type":"message","id":"user","parentId":null,"message":{"role":"user","content":"Original prompt"}}"#,
+            r#"{"type":"custom","id":"first","parentId":"user","customType":"shake-delta-v1","data":{"at":1,"ops":[{"kind":"block","entryId":"user","replacement":"DO_NOT_EXPOSE_FIRST"}],"marker":{"method":"shake","trigger":"shake","tokensBefore":100,"tokensFreed":20}}}"#,
+            r#"{"type":"custom","id":"prune","parentId":"first","customType":"shake-delta-v1","data":{"at":2,"ops":[{"kind":"prune","entryId":"user","notice":"DO_NOT_EXPOSE_PRUNE"}]}}"#,
+            r#"{"type":"custom","id":"bad","parentId":"prune","customType":"shake-delta-v1","data":{"at":3,"ops":[{"kind":"block","replacement":"DO_NOT_EXPOSE_BAD"}],"marker":{"method":"shake","trigger":"shake","tokensBefore":"incorrect"}}}"#,
+            r#"{"type":"compaction","id":"normal","parentId":"bad","summary":"DO_NOT_EXPOSE_SUMMARY","firstKeptEntryId":"user","tokensBefore":100,"tokensAfter":50,"method":"soft"}"#,
+            r#"{"type":"custom","id":"other","parentId":"normal","customType":"other-service","data":{"label":"Unrelated service data"}}"#,
+            r#"{"type":"custom","id":"last","parentId":"other","customType":"shake-delta-v1","data":{"at":4,"ops":[{"kind":"block","replacement":"DO_NOT_EXPOSE_LAST"}],"anchor":{"entryId":"DO_NOT_EXPOSE_ANCHOR"},"marker":{"method":"spotlight","trigger":"cold-resume","tokensBefore":50,"tokensAfter":30,"tokensFreed":20}}}"#,
+            r#"{"type":"message","id":"answer","parentId":"last","message":{"role":"assistant","content":"Original answer","stopReason":"stop"}}"#,
+        ];
+        let bytes = rows.join("\n") + "\n";
+        fs::write(&path, &bytes).unwrap();
+        let snapshot = read_session_transcript(path.to_str().unwrap(), &root).unwrap();
+        assert!(
+            !snapshot.truncated
+                && snapshot.malformed_records == 0
+                && !snapshot.incomplete_last_record
+        );
+        assert_eq!(
+            snapshot
+                .entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "user",
+                "compaction-2-first",
+                "compaction-5-normal",
+                "other",
+                "compaction-7-last",
+                "answer"
+            ]
+        );
+        assert_eq!(
+            snapshot.entries[0].dialogue_text.as_deref(),
+            Some("Original prompt")
+        );
+        assert_eq!(
+            snapshot.entries[5].dialogue_text.as_deref(),
+            Some("Original answer")
+        );
+        assert!(snapshot.entries[0].bookmarkable && snapshot.entries[5].bookmarkable);
+        let markers: Vec<_> = snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.category == TranscriptEntryCategory::Compaction)
+            .collect();
+        assert_eq!(markers.len(), 3);
+        assert!(markers.iter().all(|entry| entry.text.is_empty()
+            && entry.dialogue_text.is_none()
+            && !entry.bookmarkable));
+        assert_eq!(markers.last().unwrap().id, "compaction-7-last");
+        assert!(snapshot.entries[3].text.contains("Unrelated service data"));
+        assert!(!serde_json::to_string(&snapshot)
+            .unwrap()
+            .contains("DO_NOT_EXPOSE"));
+        let answers = read_session_answers(path.to_str().unwrap(), &root).unwrap();
+        assert_eq!(answers.entries.len(), 1);
+        assert_eq!(answers.entries[0].id, "answer");
+        assert_eq!(fs::read(&path).unwrap(), bytes.as_bytes());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
