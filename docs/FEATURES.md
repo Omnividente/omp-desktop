@@ -143,7 +143,7 @@ Settings → Extensions lists installations for the user and the selected pinned
 
 ## Import, copy and deletion
 
-- Idempotent OMP and Codex JSONL import with skip, update, and copy modes: JSONL is capped at 256 MiB; related artifacts are copied transactionally without links and capped at 512 MiB, 10,000 entries, and 16 directory levels. After a partial Codex import, successful items are deselected so a retry includes only failed items. Failure reasons remain in the dialog with 20 files per page; an active-session refusal includes a localized explanation while preserving the original diagnostic. An interrupted JSONL/artifact update is recovered on the next session scan. Large Codex lists render only visible rows without limiting session selection.
+- OMP and Codex JSONL imports support skip, update, and copy modes. The JSONL limit is 256 MiB. For an OMP session such as `chat.jsonl`, Desktop also copies the adjacent `chat/` artifact directory, if present, in the same transaction. Symbolic links are rejected; the directory is limited to 512 MiB, 10,000 entries, and 16 directory levels. Codex import reads the history from JSONL without copying an artifact directory. After a partial Codex import, successful items are deselected so a retry includes only failed items. Failure reasons remain in the dialog with 20 files per page; an active-session refusal includes a localized explanation while preserving the original diagnostic. On the next session scan, Desktop attempts to recover interrupted JSONL/artifact updates. Large Codex lists render only visible rows without limiting session selection.
 
 - Codex discovery honors `CODEX_HOME`. Search over loaded titles, projects, models, and previews retains hidden selections and reports their count; the list is virtualized. The target project is visible before confirmation and captured for the submitted batch.
 
@@ -152,7 +152,7 @@ Settings → Extensions lists installations for the user and the selected pinned
 
 - Individual Codex file selection is locked while an import batch is pending, alongside the other controls. Selection becomes available after a failure; a late click cannot suggest that a file joined the already submitted batch.
 
-- The copy action on a saved session row copies history and attachments into a chosen project through the existing importer. The original is retained and no session starts automatically. Only skip and new-copy modes are available, not history overwrite; the action is unavailable for a running session.
+- Copying a saved session from its row uses the same importer. The copy goes into the session history store for the chosen project, not its working folder. The copy keeps references to media in OMP’s shared blob store; it does not copy the blobs. When opening the history, OMP can resolve those references only if the corresponding files are in the blob store it is using. The original is retained and no session starts automatically. Only skip and new-copy modes are available, not history overwrite; the action is unavailable for a running session.
 
 - Session copy accepts a known project or the system folder picker and writes only after explicit confirmation. Invalid UTF-8 is rejected before creating a result, without lossy conversion. A post-write list refresh failure preserves known per-item outcomes with a separate warning rather than inviting a blind repeat of a confirmed success.
 
