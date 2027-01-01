@@ -66,16 +66,113 @@ it("waits for the clipboard result, reports failure and allows a subsequent succ
     ),
   )
   const button = container.querySelector("button")!
+  button.focus()
   act(() => button.click())
-  expect(button.disabled).toBe(true)
+  expect(button.getAttribute("aria-disabled")).toBe("true")
   expect(button.textContent).not.toBe(t("en", "clipboardCopied"))
   await act(async () => rejectCopy(new Error("Clipboard denied")))
   expect(onError).toHaveBeenCalledWith("Clipboard denied")
-  expect(button.disabled).toBe(false)
+  expect(document.activeElement).toBe(button)
+  expect(button.getAttribute("aria-disabled")).toBe("false")
   expect(button.textContent).not.toBe(t("en", "clipboardCopied"))
   await act(async () => button.click())
   expect(button.textContent).toBe(t("en", "clipboardCopied"))
 })
+
+it.each(["en", "ru", "zh"] as const)(
+  "keeps the focused copy button in the tab order (%s)",
+  async (lang) => {
+    let complete!: () => void
+    vi.mocked(writeText).mockReturnValueOnce(new Promise<void>((done) => (complete = done)))
+    act(() =>
+      root.render(
+        <MarkdownContent
+          content={markdownContent("~~~\nexample\n~~~")}
+          lang={lang}
+          onOpen={vi.fn()}
+          onError={vi.fn()}
+        />,
+      ),
+    )
+    const button = container.querySelector("button")!
+    button.focus()
+    expect(document.activeElement).toBe(button)
+    act(() => button.click())
+    expect(button.disabled).toBe(false)
+    expect(button.getAttribute("aria-disabled")).toBe("true")
+    expect(button.getAttribute("aria-label")).toBe(t(lang, "copyCode"))
+    expect(button.textContent).toBe(t(lang, "copying"))
+    expect(document.activeElement).toBe(button)
+    act(() => button.click())
+    expect(writeText).toHaveBeenCalledTimes(1)
+    await act(async () => complete())
+    expect(button.getAttribute("aria-disabled")).toBe("false")
+    expect(button.textContent).toBe(t(lang, "clipboardCopied"))
+    expect(document.activeElement).toBe(button)
+  },
+)
+
+it.each([
+  ["Enter", "resolve"],
+  ["Enter", "reject"],
+  [" ", "resolve"],
+  [" ", "reject"],
+] as const)(
+  "ignores held copy key %j after %s, but permits another activation",
+  async (key, outcome) => {
+    let settle!: () => void
+    vi.mocked(writeText).mockReturnValueOnce(
+      new Promise<void>((resolve, reject) => {
+        settle = outcome === "resolve" ? resolve : () => reject(new Error("Clipboard denied"))
+      }),
+    )
+    const onError = vi.fn()
+    act(() =>
+      root.render(
+        <MarkdownContent
+          content={markdownContent("~~~\nexample\n~~~")}
+          lang="en"
+          onOpen={vi.fn()}
+          onError={onError}
+        />,
+      ),
+    )
+    const button = container.querySelector("button")!
+    button.focus()
+    const keyDown = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
+      act(() => button.dispatchEvent(event))
+      return event
+    }
+
+    expect(keyDown({ key }).defaultPrevented).toBe(false)
+    // jsdom does not generate native button activation from a keydown.
+    act(() => button.click())
+    expect(keyDown({ key, repeat: true }).defaultPrevented).toBe(true)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    await act(async () => settle())
+    expect(button.getAttribute("aria-disabled")).toBe("false")
+    expect(document.activeElement).toBe(button)
+    expect(keyDown({ key, repeat: true }).defaultPrevented).toBe(true)
+    expect(keyDown({ key, repeat: true }).defaultPrevented).toBe(true)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledTimes(outcome === "reject" ? 1 : 0)
+
+    for (const init of [
+      { key: "Tab", repeat: true },
+      { key: "Escape", repeat: true },
+      { key: "ArrowDown", repeat: true },
+      { key, repeat: true, isComposing: true },
+      { key, repeat: true, keyCode: 229 },
+    ]) {
+      expect(keyDown(init).defaultPrevented).toBe(false)
+    }
+    expect(keyDown({ key }).defaultPrevented).toBe(false)
+    await act(async () => button.click())
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(button.textContent).toBe(t("en", "clipboardCopied"))
+  },
+)
 
 it("routes permitted links through desktop actions while raw HTML, unsafe protocols and remote images remain inert", () => {
   const onOpen = vi.fn()

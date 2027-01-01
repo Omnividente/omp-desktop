@@ -115,7 +115,7 @@ it("does not offer a path when no project is selected", () => {
 
 it("allows copying while OMP is unavailable or another launch is pending", async () => {
   render({ runtime: { ...props.runtime, ompAvailable: false }, launching: "new" })
-  expect(copy().disabled).toBe(false)
+  expect(copy().getAttribute("aria-disabled")).toBe("false")
   await act(async () => copy().click())
   expect(writeText).toHaveBeenCalledExactlyOnceWith(props.workspace!.path)
   expect(props.onLaunch).not.toHaveBeenCalled()
@@ -131,10 +131,10 @@ it("waits for the clipboard acknowledgement and coalesces repeated clicks", asyn
     button.click()
   })
   expect(writeText).toHaveBeenCalledTimes(1)
-  expect(button.disabled).toBe(true)
+  expect(button.getAttribute("aria-disabled")).toBe("true")
   expect(button.textContent).toBe(t("en", "copying"))
   await act(async () => pending.resolve())
-  expect(button.disabled).toBe(false)
+  expect(button.getAttribute("aria-disabled")).toBe("false")
   expect(button.textContent).toBe(t("en", "clipboardCopied"))
 })
 
@@ -144,7 +144,7 @@ it("reports a current failure without claiming success and permits an explicit r
   await act(async () => copy().click())
   expect(props.onError).toHaveBeenCalledExactlyOnceWith("Synthetic clipboard unavailable")
   expect(copy().textContent).toBe(t("en", "copyWorkspacePath"))
-  expect(copy().disabled).toBe(false)
+  expect(copy().getAttribute("aria-disabled")).toBe("false")
   await act(async () => copy().click())
   expect(writeText).toHaveBeenCalledTimes(2)
   expect(copy().textContent).toBe(t("en", "clipboardCopied"))

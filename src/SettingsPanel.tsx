@@ -1424,7 +1424,12 @@ export function SettingsPanel({
     const element = document.getElementById(settingDestination.id)
     const target = element && scroller?.contains(element) ? element : null
     if (scroller) {
-      const focus = target && !target.matches(":disabled") ? target : scroller
+      // Extensions starts with a loading fieldset. Focus its labelled tabpanel,
+      // but retain the inner section as the scroll anchor.
+      const focus =
+        target && target.id !== "settings-extensions" && !target.matches(":disabled")
+          ? target
+          : scroller
       focus.focus({ preventScroll: true })
       if (target) {
         scroller.scrollTop +=
@@ -1933,7 +1938,7 @@ export function SettingsPanel({
             tabIndex={0}
           >
             {activeSection === "extensions" && (
-              <div id="settings-extensions" tabIndex={-1}>
+              <div id="settings-extensions">
                 <ExtensionsPanel
                   key={JSON.stringify([extensionProject, runtime.ompExecutable])}
                   language={language}
