@@ -28,9 +28,9 @@ on:
         options: [both, Windows, Linux]
         default: both
       scenario:
-        description: Scenario (Markdown includes Sessions; SessionCopy checks saved copies; SettingsFonts checks fonts; Navigation uses two PTYs)
+        description: Scenario (ArchiveEnter checks search keyboard; Markdown includes Sessions; SessionCopy checks saved copies; SettingsFonts checks fonts; Navigation uses two PTYs)
         type: choice
-        options: [all, Terminal, Sessions, SessionCopy, Markdown, Settings, SettingsFonts, Navigation, Interface]
+        options: [all, Terminal, Sessions, ArchiveEnter, SessionCopy, Markdown, Settings, SettingsFonts, Navigation, Interface]
         default: all
   workflow_call:
     inputs:
@@ -71,7 +71,7 @@ jobs:
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$BRANCH" == main || "$BRANCH" =~ ^dot/[A-Za-z0-9._/-]+$ ]]
           git check-ref-format "refs/heads/$BRANCH"
-          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|SessionCopy|Markdown|Settings|SettingsFonts|Navigation|Interface)$ ]]
+          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|ArchiveEnter|SessionCopy|Markdown|Settings|SettingsFonts|Navigation|Interface)$ ]]
           case "$PLATFORM" in
             both) runners='["windows-2022","ubuntu-24.04"]' ;;
             Windows) runners='["windows-2022"]' ;;
