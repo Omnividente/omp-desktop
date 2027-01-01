@@ -1961,7 +1961,7 @@ describe("App lifecycle serialization", () => {
         ).toBe(false)
       },
     )
-    it("only displays a provider after model evidence across effort receipts, changes and restart", async () => {
+    async function checkRestartModelEvidence(savedModel: string | null) {
       const other = "other/Actual"
       const fixture = catalog()
       fixture.models[1] = {
@@ -2038,6 +2038,24 @@ describe("App lifecycle serialization", () => {
         [initialModel, "medium", other],
         [initialModel, "high", initialModel],
       ])
+      const assertRow = async (label: string, description: string) => {
+        const row = element<HTMLElement>(".session-item.is-open .session-select")
+        await act(async () => row.focus())
+        const id = row.getAttribute("aria-describedby")
+        expect([
+          row.querySelector(".workspace-session-model")?.textContent,
+          document.getElementById(id ?? "")?.textContent,
+        ]).toEqual([label, description])
+      }
+      const archivedRow = async () => {
+        if (savedModel)
+          await assertRow("Remembered (из истории)", "Сохранённая модель: archive/Remembered")
+        else await assertRow(t("ru", "awaitingSessionModel"), t("ru", "awaitingSessionModel"))
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        sessions: [{ ...session, model: savedModel }],
+      })
       const replacement = { ...launch, terminalId: "replacement-terminal", toolApprovalScope: 3 }
       vi.mocked(api.setTerminalPrimaryProviderPin).mockResolvedValueOnce(replacement)
       await act(async () => element(".primary-provider-pin").click())
@@ -2051,6 +2069,7 @@ describe("App lifecycle serialization", () => {
         selectorThrough: 180,
       })
       expect(badge()).toBeUndefined()
+      await archivedRow()
       await report({
         terminalId: replacement.terminalId,
         toolApprovalScope: 3,
@@ -2061,11 +2080,34 @@ describe("App lifecycle serialization", () => {
       })
       expect(badge()).toBe("other")
       expect(model().title).toContain(other)
+      await assertRow("Actual", "Модель текущей сессии: other/Actual")
+      const replacementEffort = {
+        terminalId: replacement.terminalId,
+        toolApprovalScope: 3,
+        kind: "thinkingLevelChange" as const,
+        thinkingLevel: "low",
+        configuredThinkingLevel: "low",
+      }
+      await report({ ...replacementEffort, selectorThrough: 200 })
+      await assertRow("Actual", "Модель текущей сессии: other/Actual")
+      await report({ ...replacementEffort, selectorGeneration: 1, selectorThrough: 70 })
+      await archivedRow()
+      await report({
+        ...replacementEffort,
+        kind: "modelChange",
+        model: other,
+        selectorThrough: 300,
+      })
+      await archivedRow()
       expect(api.startTerminal).toHaveBeenCalledTimes(1)
       expect(api.setTerminalPrimaryProviderPin).toHaveBeenCalledTimes(1)
       expect(api.switchTerminal).toHaveBeenCalledTimes(3)
       expect(api.saveSettingsBundle).not.toHaveBeenCalled()
-    })
+    }
+    it.each([null, "archive/Remembered"])(
+      "requires current model evidence after restart (saved %s)",
+      checkRestartModelEvidence,
+    )
 
     it.each([
       ["snapshot-only", "other", "high"],
