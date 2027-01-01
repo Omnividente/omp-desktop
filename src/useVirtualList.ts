@@ -30,7 +30,7 @@ export interface UseVirtualResult<T> {
   virtualItems: VirtualItem<T>[]
   totalHeight: number
   measureElement: RefCallback<HTMLElement>
-  scrollToIndex: (index: number) => void
+  scrollToIndex: (index: number, intraRowOffset?: number) => void
 }
 
 interface VirtualLayout {
@@ -362,10 +362,36 @@ export function useVirtualList<T>(
   }, [containerRef, updateMeasurements])
 
   const scrollToIndex = useCallback(
-    (index: number) => {
+    (index: number, intraRowOffset?: number) => {
       const container = containerRef.current
       if (!container || index < 0 || index >= items.length) return
       resizeAnchorRef.current = null
+      if (intraRowOffset !== undefined) {
+        const offset =
+          Number.isFinite(intraRowOffset) &&
+          intraRowOffset >= 0 &&
+          intraRowOffset < layout.heights[index]
+            ? intraRowOffset
+            : 0
+        const paddingTop = Number.parseFloat(getComputedStyle(container).paddingTop) || 0
+        const viewport = container.clientHeight
+        const scrollHeight = container.scrollHeight
+        // Explicit reading-position restoration includes real scroll-container padding
+        // and the browser's available range. Ordinary index reveals keep their old semantics.
+        const maximum =
+          Number.isFinite(viewport) &&
+          viewport > 0 &&
+          Number.isFinite(scrollHeight) &&
+          scrollHeight >= viewport
+            ? scrollHeight - viewport
+            : layout.totalHeight - (viewport || DEFAULT_VIEWPORT_HEIGHT)
+        container.scrollTop = Math.max(
+          0,
+          Math.min(layout.offsets[index] + paddingTop + offset, maximum),
+        )
+        setScrollTop(container.scrollTop)
+        return
+      }
       const next = Math.max(
         0,
         Math.min(
@@ -377,7 +403,7 @@ export function useVirtualList<T>(
       // Publish synchronously: browser scroll events arrive after the next paint.
       setScrollTop(next)
     },
-    [containerRef, items.length, layout.offsets, layout.totalHeight],
+    [containerRef, items.length, layout.offsets, layout.heights, layout.totalHeight],
   )
 
   return {
