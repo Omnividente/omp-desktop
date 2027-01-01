@@ -3346,6 +3346,321 @@ describe("SettingsPanel configuration generations", () => {
     )
   })
 
+  it.each(["ru", "en", "zh"] as const)(
+    "reports credential authorization errors rather than missing models in %s",
+    async (language) => {
+      const row = ompConfig.credentials[0]
+      const model = {
+        provider: "fireworks-nexus",
+        id: "fixture-one",
+        selector: "fireworks-nexus/fixture-one",
+        name: "Fixture one",
+        available: false,
+        status: "auth-error",
+        detail: null,
+        thinking: [],
+      }
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        models: [model, { ...model, id: "fixture-two", selector: "fireworks-nexus/fixture-two" }],
+        credentials: [
+          {
+            ...row,
+            provider: "fireworks-nexus",
+            source: "omp",
+            keyName: null,
+            custom: false,
+            modelCount: 2,
+            status: "auth-error",
+            available: false,
+            baseUrl: null,
+            api: null,
+          },
+          {
+            ...row,
+            provider: "fixture-missing",
+            status: "missing",
+            available: false,
+            modelCount: 0,
+          },
+          {
+            ...row,
+            provider: "fixture-disabled",
+            status: "disabled",
+            available: false,
+            modelCount: 0,
+          },
+          { ...row, provider: "fixture-unavailable", status: "unavailable", available: false },
+          { ...row, provider: "fixture-exhausted", status: "exhausted", available: false },
+          { ...row, provider: "fixture-ready" },
+        ],
+        disabledProviders: ["fixture-disabled"],
+        accounts: [
+          {
+            ...ompConfig.accounts[0],
+            provider: "fireworks-nexus",
+            id: "expired",
+            status: "disabled",
+            configured: false,
+            reporting: false,
+            routingEligible: false,
+            routingEvidence: "reported",
+            statusReason: "credential disabled; sign in again",
+            routes: [],
+            limits: [],
+            fetchedAt: null,
+          },
+        ],
+      }
+      await renderPanel({ ...runtime, language }, { ...settings, language }, false, snapshot)
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-providers")!.click())
+      const rows = [...container.querySelectorAll<HTMLElement>(".provider-credential")]
+      const card = (provider: string) =>
+        rows.find(
+          (item) =>
+            item.querySelector(".provider-credential-main strong")?.textContent === provider,
+        )!
+      for (const [provider, status, label] of [
+        ["fireworks-nexus", "auth-error", t(language, "statusAuthError")],
+        ["fixture-missing", "missing", t(language, "credentialMissing")],
+        ["fixture-disabled", "disabled", t(language, "providerDisabled")],
+        ["fixture-unavailable", "unavailable", t(language, "statusUnavailable")],
+        ["fixture-exhausted", "exhausted", t(language, "statusExhausted")],
+        ["fixture-ready", "ready", t(language, "credentialReady")],
+      ]) {
+        expect(card(provider).querySelector(".credential-status")?.textContent).toBe(label)
+        expect(
+          card(provider)
+            .querySelector(".credential-status")
+            ?.classList.contains("is-" + status),
+        ).toBe(true)
+      }
+      expect(card("fireworks-nexus").querySelector("small")?.textContent).toBe(
+        t(language, "credentialModels").replace("{count}", "2"),
+      )
+      expect(
+        card("fireworks-nexus").querySelector<HTMLInputElement>(".provider-enabled-toggle input")
+          ?.checked,
+      ).toBe(true)
+      expect(
+        card("fixture-disabled").querySelector<HTMLInputElement>(".provider-enabled-toggle input")
+          ?.checked,
+      ).toBe(false)
+      const account = container.querySelector<HTMLDetailsElement>(
+        '[data-testid="provider-account-expired"]',
+      )!
+      act(() => account.querySelector("summary")!.click())
+      expect(account.querySelector("summary .credential-status")?.textContent).toBe(
+        t(language, "accountStatusDisabled"),
+      )
+      expect(account.querySelector(".provider-account-status-reason")?.textContent).toBe(
+        t(language, "accountReasonDisabled"),
+      )
+      expect(account.querySelector(".provider-account-health .is-ineligible")?.textContent).toBe(
+        t(language, "accountRoutingIneligible"),
+      )
+      expect(
+        container.querySelector<HTMLButtonElement>(".settings-actions .primary")?.disabled,
+      ).toBe(true)
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
+    "keeps an ordered role selector read-only and an ordinary model editable in %s",
+    async (language) => {
+      const model = {
+        provider: "catalog",
+        id: "one",
+        selector: "catalog/one",
+        name: "Fixture one",
+        available: true,
+        status: "ok",
+        detail: null,
+        thinking: ["low", "high"],
+      }
+      const alternate = { ...model, id: "two", selector: "catalog/two", name: "Fixture two" }
+      const selector = "catalog/one:high,  catalog/two:low"
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        models: [model, alternate],
+        roles: [
+          {
+            role: "default",
+            selector,
+            model: null,
+            available: false,
+            status: "runtime",
+            detail: null,
+          },
+          {
+            role: "smol",
+            selector: model.selector,
+            model,
+            available: true,
+            status: "ok",
+            detail: null,
+          },
+        ],
+      }
+      const nextRuntime = { ...runtime, language }
+      const nextSettings = { ...settings, language }
+      saveSettingsBundleMock.mockResolvedValue(
+        saveResult(
+          {
+            ...snapshot,
+            roles: [
+              snapshot.roles[0],
+              { ...snapshot.roles[1], selector: alternate.selector, model: alternate },
+            ],
+          },
+          nextRuntime,
+          nextSettings,
+        ),
+      )
+      await renderPanel(nextRuntime, nextSettings, false, snapshot)
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
+      const listedRole = container.querySelector<HTMLElement>('[data-role="default"]')!
+      expect(listedRole.querySelector(".role-status")?.textContent).toBe(
+        t(language, "modelSelectorRuntime"),
+      )
+      const list = listedRole.querySelector<HTMLElement>(".role-selector-list")!
+      expect(list).not.toBeNull()
+      expect(list.querySelector("code")?.textContent).toBe(selector)
+      expect(list.getAttribute("aria-label")).toBe(t(language, "roleSelectorList"))
+      expect(list.tabIndex).toBe(0)
+      act(() => list.focus())
+      expect(document.activeElement).toBe(list)
+      expect(listedRole.querySelector(".role-health")?.textContent).toBe(
+        t(language, "roleSelectorListHelp"),
+      )
+      expect(listedRole.querySelector("button, input, select, textarea")).toBeNull()
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      expect(save.disabled).toBe(true)
+      const ordinaryRole = container.querySelector<HTMLElement>('[data-role="smol"]')!
+      expect(ordinaryRole.querySelector(".role-selector-list")).toBeNull()
+      act(() => ordinaryRole.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click())
+      const option = [
+        ...ordinaryRole.querySelectorAll<HTMLButtonElement>(".model-picker-option"),
+      ].find((button) => button.querySelector("small")?.textContent === alternate.selector)!
+      act(() => option.click())
+      expect(save.disabled).toBe(false)
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(1)
+      const request = saveSettingsBundleMock.mock.calls[0][0]
+      expect(request.ompConfig.roles).toEqual({ smol: alternate.selector })
+      expect(request.ompConfig.fallbackChains).toBeUndefined()
+      expect(listedRole.querySelector(".role-selector-list code")?.textContent).toBe(selector)
+      expect(save.disabled).toBe(true)
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
+    "keeps explicit empty fallback rules unchanged during unrelated saves in %s",
+    async (language) => {
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        roles: [
+          {
+            role: "default",
+            selector: "catalog/one,catalog/two",
+            model: null,
+            available: false,
+            status: "runtime",
+            detail: null,
+          },
+        ],
+        fallbackChains: { default: [], smol: ["catalog/one"] },
+      }
+      const nextRuntime = { ...runtime, language }
+      const nextSettings = { ...settings, language }
+      const changed = { ...snapshot, modelFallbackEnabled: false }
+      saveSettingsBundleMock.mockResolvedValue(saveResult(changed, nextRuntime, nextSettings))
+      await renderPanel(nextRuntime, nextSettings, false, snapshot)
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      expect(save.disabled).toBe(true)
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
+      const empty = container.querySelector<HTMLElement>(".fallback-chain:first-child")!
+      expect(empty.querySelector<HTMLInputElement>(".fallback-chain-key input")?.value).toBe(
+        "default",
+      )
+      expect(empty.querySelector(".fallback-entry")).toBeNull()
+      expect(empty.querySelector(".fallback-chain-label small")?.textContent).toBe(
+        t(language, "fallbackEmptyChainHelp"),
+      )
+      expect(empty.querySelector<HTMLButtonElement>(".fallback-add-model")?.disabled).toBe(false)
+      expect(empty.querySelector<HTMLButtonElement>(".fallback-chain-remove")?.disabled).toBe(false)
+      act(() =>
+        container
+          .querySelector<HTMLInputElement>(".settings-fallbacks-section .settings-options input")!
+          .click(),
+      )
+      expect(save.disabled).toBe(false)
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(1)
+      const request = saveSettingsBundleMock.mock.calls[0][0].ompConfig
+      expect(request.modelFallbackEnabled).toBe(false)
+      expect(request.roles).toEqual({})
+      expect(request.fallbackChains).toBeUndefined()
+      expect(save.disabled).toBe(true)
+    },
+  )
+
+  it.each(["ru", "en", "zh"] as const)(
+    "serializes existing empty fallback rules but rejects blank selectors in %s",
+    async (language) => {
+      const snapshot: OmpConfigSnapshot = {
+        ...ompConfig,
+        fallbackChains: { default: [], smol: ["catalog/one"] },
+      }
+      const nextRuntime = { ...runtime, language }
+      const nextSettings = { ...settings, language }
+      const renamed = { ...snapshot, fallbackChains: { default: [], slow: ["catalog/one"] } }
+      const completed = {
+        ...snapshot,
+        fallbackChains: { default: ["catalog/two"], slow: ["catalog/one"] },
+      }
+      saveSettingsBundleMock
+        .mockResolvedValueOnce(saveResult(renamed, nextRuntime, nextSettings))
+        .mockResolvedValueOnce(saveResult(completed, nextRuntime, nextSettings))
+      await renderPanel(nextRuntime, nextSettings, false, snapshot)
+      act(() => container.querySelector<HTMLButtonElement>("#settings-tab-models")!.click())
+      const save = container.querySelector<HTMLButtonElement>(".settings-actions .primary")!
+      changeField(".fallback-chain:nth-child(2) .fallback-chain-key input", "slow")
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(1)
+      expect(saveSettingsBundleMock.mock.calls[0][0].ompConfig.fallbackChains).toEqual(
+        renamed.fallbackChains,
+      )
+      expect(save.disabled).toBe(true)
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(".fallback-chain:first-child .fallback-add-model")!
+          .click(),
+      )
+      const emptyDraft = container.querySelector<HTMLElement>(".fallback-chain:first-child")!
+      expect(emptyDraft.querySelectorAll(".fallback-entry")).toHaveLength(1)
+      expect(
+        emptyDraft.querySelector<HTMLButtonElement>(".fallback-entry-actions button:nth-child(3)")
+          ?.disabled,
+      ).toBe(true)
+      expect(save.disabled).toBe(false)
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(1)
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        t(language, "fallbackEmptyModelError"),
+      )
+      act(() => emptyDraft.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click())
+      changeField(".fallback-chain:first-child .model-picker-manual input", "catalog/two")
+      await act(async () => save.click())
+      expect(saveSettingsBundleMock).toHaveBeenCalledTimes(2)
+      expect(saveSettingsBundleMock.mock.calls[1][0].ompConfig.fallbackChains).toEqual(
+        completed.fallbackChains,
+      )
+      expect(save.disabled).toBe(true)
+    },
+  )
+
   it.each(["ru", "en"] as const)(
     "preserves an invalid literal fallback key for validation and correction in %s",
     async (language) => {

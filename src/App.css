@@ -2580,6 +2580,25 @@ button:disabled,
   line-height: 1.5;
 }
 
+.role-selector-list {
+  min-width: 0;
+  padding: 8px 10px;
+  color: var(--chrome-text, #dce2de);
+  border: 1px solid var(--chrome-border, #323a34);
+  border-radius: 9px;
+  background: var(--chrome-surface-raised, #151916);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.role-selector-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .role-status,
 .model-picker-status,
 .model-picker-option-status {
