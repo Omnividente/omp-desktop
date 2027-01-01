@@ -39,23 +39,28 @@ export function allowedAudit(text) {
 }
 
 // Inspected inside the actual WebView. A failed/missing observation cannot produce a positive receipt.
-export function modelPolicy(rawValue, chainKey) {
+// Pass only fixed script literals to the native evaluation transport. Values in the
+// fixture are deliberately repeated here; never turn runtime data or Function#toString
+// into executable code, even when the expected values are synthetic.
+export const modelPolicyProbe = `(() => {
+  const clean=document.querySelector('.workspace-settings-footer .settings-actions .primary')?.disabled === true &&
+    !document.querySelector('.settings-draft-review') && !document.querySelector('.settings-save-error')
   const row=document.querySelector('[data-role="tiny"]')
   const lists=row?.querySelectorAll('[role="group"]')
   const group=lists?.length===1 && lists[0]
-  const chains=[...document.querySelectorAll('.fallback-chain')].filter(e=>e.querySelector('.fallback-chain-key input')?.value===chainKey)
+  const chains=[...document.querySelectorAll('.fallback-chain')].filter(e=>e.querySelector('.fallback-chain-key input')?.value==='tiny')
   const chain=chains.length===1 && chains[0]
   const shown=e=>e && e.getClientRects().length>0 && getComputedStyle(e).visibility!=='hidden' && !e.closest('[inert],[hidden]')
   const emptyLabel='No fallback models are set for this rule. Removing the rule allows OMP to use another matching rule or the default setting.'
-  return !!(shown(group) && group.tabIndex===0 && group.getAttribute('aria-label')==='Role model list' &&
-    shown(group.querySelector('code')) && group.querySelector('code').textContent===rawValue &&
+  return !!(clean && shown(group) && group.tabIndex===0 && group.getAttribute('aria-label')==='Role model list' &&
+    shown(group.querySelector('code')) && group.querySelector('code').textContent==='local/lfm2.5-230m,  example-route/backup:high' &&
     row.querySelector('.role-status.is-runtime')?.textContent==='Resolved by OMP' &&
     row.querySelector('.role-health')?.textContent==='OMP chooses a model in the listed order. Edit the list in OMP.' &&
     !row.querySelector('input,button,select,textarea,.model-picker') && shown(chain) &&
     !chain.querySelector('.fallback-entry') && shown(chain.querySelector('.fallback-add-model:enabled')) &&
     shown(chain.querySelector('.fallback-chain-remove:enabled')) && chain.querySelector('.fallback-chain-label small')?.textContent===emptyLabel)
-}
-export function providerLabels() {
+})()`
+export const providerLabelsProbe = `(() => {
   const rows=[...document.querySelectorAll('.provider-credential-list .provider-credential')]
   return [
     ['example-route','auth-error','authentication error',1,true],
@@ -70,31 +75,30 @@ export function providerLabels() {
       badge.classList.contains('is-'+status) && badge.textContent===expected &&
       tally.textContent==='models: '+count && toggle?.checked===enabled)
   })
-}
+})()`
 
 export async function exerciseProviderSettings({root,settings,click,wait,until,record,capture,evaluate,stop,restart}) {
   const check=(v,code)=>{if(!v)throw Error(code)}
-  const q=css=>'document.querySelector('+JSON.stringify(css)+')'
   const saveButton='.workspace-settings-footer .settings-actions .primary'
   const toggle='#completed-answers-expand-fill'
   const close='.workspace-settings .settings-header .icon-button'
-  const clean=q(saveButton)+'?.disabled === true && !'+q('.settings-draft-review')+' && !'+q('.settings-save-error')
-  const policy='('+modelPolicy+')('+JSON.stringify(ordered)+','+JSON.stringify(key)+')'
   const diskSetting=()=>JSON.parse(readEvidence(settings,256*1024)).completedAnswersExpandFill
   const viewPolicy=async()=>{
     await click('#settings-tab-models')
-    await wait('model-policy',policy+' && ('+clean+')')
+    await wait('model-policy',modelPolicyProbe)
     // Prove the full raw value is on a real, unobscured target, not a hidden duplicate.
-    const rawCode=q('[data-role="tiny"] [role="group"] code')
-    await evaluate(rawCode+".scrollIntoView({block:'center',behavior:'instant'})")
-    await wait('model-policy',`(() => {const e=${rawCode},r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`)
+    await evaluate(`document.querySelector('[data-role="tiny"] [role="group"] code').scrollIntoView({block:'center',behavior:'instant'})`)
+    await wait('model-policy',`(() => {
+      const e=document.querySelector('[data-role="tiny"] [role="group"] code'),r=e.getBoundingClientRect()
+      return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })()`)
   }
   check(immutable(root) && diskSetting()===false,'model-policy')
   await click('.topbar-settings')
   await viewPolicy()
   record('model-policy')
   await click('#settings-tab-providers')
-  await wait('provider-labels','('+providerLabels+')()')
+  await wait('provider-labels',providerLabelsProbe)
   // Put the auth-error row, and its actual catalog count, in the app-only capture.
   const exposed=await evaluate(`(() => {
     const row=[...document.querySelectorAll('.provider-credential')].find(r=>r.querySelector('.provider-credential-main strong')?.textContent==='example-route')
@@ -110,23 +114,28 @@ export async function exerciseProviderSettings({root,settings,click,wait,until,r
   await capture('provider-settings')
   record('provider-labels')
   await click('#settings-tab-general')
-  await wait('initial-option',q(toggle)+'?.checked === false && ('+clean+')')
+  await wait('initial-option',`document.querySelector('#completed-answers-expand-fill')?.checked === false &&
+    document.querySelector('.workspace-settings-footer .settings-actions .primary')?.disabled === true &&
+    !document.querySelector('.settings-draft-review') && !document.querySelector('.settings-save-error')`)
   await click(toggle)
-  await wait('option-changed',q(toggle)+'.checked === true && !'+q(saveButton)+'.disabled')
+  await wait('option-changed',`document.querySelector('#completed-answers-expand-fill').checked === true &&
+    !document.querySelector('.workspace-settings-footer .settings-actions .primary').disabled`)
   await click(saveButton)
-  await wait('save-acknowledged',q('.settings-save-status')+"?.textContent.includes('were saved') && ("+clean+")")
+  await wait('save-acknowledged',`document.querySelector('.settings-save-status')?.textContent.includes('were saved') &&
+    document.querySelector('.workspace-settings-footer .settings-actions .primary')?.disabled === true &&
+    !document.querySelector('.settings-draft-review') && !document.querySelector('.settings-save-error')`)
   await until('option-persisted',()=>diskSetting()===true)
   check(immutable(root),'metadata-checked')
   await click(close)
-  await wait('settings-closed','!'+q('.workspace-settings')+' && !'+q('#settings-discard-title'))
+  await wait('settings-closed',`!document.querySelector('.workspace-settings') && !document.querySelector('#settings-discard-title')`)
   record('saved-on-disk')
   await restart()
   await click('.topbar-settings')
   await click('#settings-tab-general')
-  await wait('option-after-restart',q(toggle)+'?.checked === true')
+  await wait('option-after-restart',`document.querySelector('#completed-answers-expand-fill')?.checked === true`)
   await viewPolicy()
   await click(close)
-  await wait('settings-closed','!'+q('.workspace-settings')+' && !'+q('#settings-discard-title'))
+  await wait('settings-closed',`!document.querySelector('.workspace-settings') && !document.querySelector('#settings-discard-title')`)
   record('policy-reopened')
   await stop()
   const audit=readEvidence(join(root,'audit.log'),8192)
