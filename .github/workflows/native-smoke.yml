@@ -28,9 +28,9 @@ on:
         options: [both, Windows, Linux]
         default: both
       scenario:
-        description: Scenario (ArchiveEnter checks search keyboard; Markdown includes Sessions; SessionCopy checks saved copies; SettingsFonts checks fonts; Navigation uses two PTYs)
+        description: Scenario (ArchiveEnter checks search keyboard; Markdown includes Sessions; SessionCopy checks saved copies; ProviderSettings checks model and fallback settings; SettingsFonts checks fonts; Navigation uses two PTYs)
         type: choice
-        options: [all, Terminal, Sessions, ArchiveEnter, SessionCopy, Markdown, Settings, SettingsFonts, Navigation, Interface]
+        options: [all, Terminal, Sessions, ArchiveEnter, SessionCopy, Markdown, Settings, SettingsFonts, ProviderSettings, Navigation, Interface]
         default: all
   workflow_call:
     inputs:
@@ -71,7 +71,7 @@ jobs:
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$BRANCH" == main || "$BRANCH" =~ ^dot/[A-Za-z0-9._/-]+$ ]]
           git check-ref-format "refs/heads/$BRANCH"
-          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|ArchiveEnter|SessionCopy|Markdown|Settings|SettingsFonts|Navigation|Interface)$ ]]
+          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|ArchiveEnter|SessionCopy|Markdown|Settings|SettingsFonts|ProviderSettings|Navigation|Interface)$ ]]
           case "$PLATFORM" in
             both) runners='["windows-2022","ubuntu-24.04"]' ;;
             Windows) runners='["windows-2022"]' ;;
@@ -147,7 +147,11 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal
-          rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          if [[ "$SCENARIO" == ProviderSettings ]]; then
+            rustc +stable --edition 2021 --crate-name receiver .github/scripts/native-smoke/provider-settings-receiver.rs --out-dir "$RUNNER_TEMP"
+          else
+            rustc +stable --edition 2021 .github/scripts/native-smoke/receiver.rs --out-dir "$RUNNER_TEMP"
+          fi
           cd product
           npm ci --no-audit --no-fund
           npm run build
@@ -200,7 +204,7 @@ jobs:
           if (result.status !== 'passed') process.exitCode = 1
           JS
       - name: Retain structured result and app-only screenshots
-        if: ${{ always() && steps.finalize.outputs.ready == 'true' && env.SCENARIO != 'SessionCopy' }}
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' && env.SCENARIO != 'SessionCopy' && env.SCENARIO != 'ProviderSettings' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.os }}-${{ github.run_attempt }}
@@ -216,6 +220,16 @@ jobs:
             ${{ runner.temp }}/native-evidence/settings-restarted.png
             ${{ runner.temp }}/native-evidence/navigation-focus.png
             ${{ runner.temp }}/native-evidence/terminal-unicode-exit.png
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain only the provider settings receipt and synthetic provider rows
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' && env.SCENARIO == 'ProviderSettings' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-evidence/provider-settings.png
           retention-days: 14
           if-no-files-found: error
       - name: Retain only the copy receipt and its pre-confirmation dialog

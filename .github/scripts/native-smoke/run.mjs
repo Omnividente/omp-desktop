@@ -1,4 +1,4 @@
-import { beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, save } from './report.mjs'
+import { beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, save, terminalProgram } from './report.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
@@ -39,7 +39,7 @@ const exe = await realpath(join(targetDir, 'debug', windows ? 'omp-desktop.exe' 
 const receiver = await realpath(join(temp, windows ? 'receiver.exe' : 'receiver'))
 const result = {
   ...identity(env, local), status: 'running', scenarios: {}, screenshots: [],
-  terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+  terminalProgram: terminalProgram(env.SCENARIO), updater: 'out-of-scope',
 }
 const started = Date.now()
 const steps = []
@@ -97,6 +97,13 @@ async function seed() {
   await mkdir(folder, { mode: 0o700 })
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
+  if (env.SCENARIO === 'ProviderSettings') {
+    requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
+    const { seedProviderSettings } = await import('./provider-settings.mjs')
+    await seedProviderSettings(root)
+    appEnv.NATIVE_PROVIDER_SETTINGS = '1'
+    appEnv.NATIVE_FIXTURE_PARENT = temp
+  }
   const copyRoute = env.SCENARIO === 'SessionCopy'
   // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
   if (env.SCENARIO === 'ArchiveEnter') {
@@ -712,6 +719,14 @@ try {
   if (selected('Settings')) await run('Settings', preferences)
   if (env.SCENARIO === 'SessionCopy') await run('SessionCopy', sessionCopy)
   if (env.SCENARIO === 'SettingsFonts') await run('SettingsFonts', () => preferences(true))
+  if (env.SCENARIO === 'ProviderSettings') await run('ProviderSettings', async () => {
+    const { exerciseProviderSettings } = await import('./provider-settings.mjs')
+    return exerciseProviderSettings({ root, settings, click, wait, until, record, capture,
+      evaluate: expression => host.evaluate(expression),
+      stop: async () => { await host.stop(); host = undefined },
+      restart: async () => { const before = host.pid; await host.stop(); host = undefined; await open()
+        requireThat(host.pid !== before, 'process-reused') } })
+  })
   if (selected('Navigation')) await run('Navigation', navigation)
   if (selected('Terminal')) {
     if (selected('Navigation')) {
