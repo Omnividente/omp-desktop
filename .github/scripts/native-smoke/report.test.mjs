@@ -32,6 +32,7 @@ const compactPng = Buffer.concat([header, chunk('IHDR',compactHeader),
 const sampleHelp = 'A public synthetic warning.'
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 const plans = {
+  ShakeHistory: ['ShakeHistory'],
   ContinuedResponse: ['ContinuedResponse'],
   TerminalMonitorSwap: ['TerminalMonitorSwap'],
   ProviderSettings: ['ProviderSettings'],
@@ -41,6 +42,8 @@ const plans = {
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
+  ShakeHistory: { exactReaderPath: true, dialogueOnlyRows: 3, orderedDividers: 2, ordinaryCustomRetained: true,
+    markerCopyButtonsAbsent: true, rawSearchMatches: 0, latestDividerJump: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   ContinuedResponse: { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
     finalSuffixWithoutOutcome: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   TerminalMonitorSwap: { interactiveReceiverStarts: 2, stableReceiverIdPidPairs: 2, stablePaneHostTrees: 2, calibratedRawPtys: 2, trustedRepeatEnter: true,
@@ -69,7 +72,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { ShakeHistory: ['shake-history.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -92,6 +95,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
+    if (requested === 'ShakeHistory') steps.push(...['shake-dialogue','shake-dividers','shake-search','shake-jump','shake-source'].map(step => ({ step })))
     if (requested === 'ContinuedResponse') steps.push(...['continued-control','continued-partial','continued-final','continued-source'].map(step => ({ step })))
     if (requested === 'ArchiveEnter') {
       if (name === 'Sessions') steps.push({ step: 'archive-unique-enter' }, { step: 'archive-reader' })
@@ -157,6 +161,29 @@ for (const [mode, names] of Object.entries(plans)) {
     assert.equal(completeScenarios(result, steps), false)
   })
 }
+
+test('ShakeHistory is opt-in and binds the reader, ordered jump and unchanged source', t => {
+  const valid = fixture(t, 'ShakeHistory', 'Windows')
+  assert.equal(valid.finish().final.status, 'passed')
+  for (const requested of Object.keys(plans).filter(name => name !== 'ShakeHistory'))
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'ShakeHistory'), /scenario-contract/)
+  for (const row of valid.steps.filter(row => row.step.startsWith('shake-'))) {
+    const without = valid.steps.filter(other => other !== row)
+    for (const trace of [without, [row, ...without], [row, ...valid.steps]])
+      assert.equal(completeScenarios(valid.result, trace), false)
+  }
+  for (const field of [...Object.keys(observed.ShakeHistory), 'extra']) {
+    const broken = fixture(t, 'ShakeHistory')
+    broken.result.scenarios.ShakeHistory[field] = field === 'extra' ? 'private' : null
+    save(broken.path, broken.result)
+    assert.deepEqual(broken.finish().final.scenarios.ShakeHistory, { status: 'failed' })
+  }
+  const interrupted = fixture(t, 'ShakeHistory')
+  assert.deepEqual(interrupted.finish('failure').final.scenarios.ShakeHistory, { status: 'failed' })
+  const noImage = fixture(t, 'ShakeHistory')
+  rmSync(join(noImage.evidence, 'shake-history.png'))
+  assert.deepEqual(noImage.finish().final.scenarios.ShakeHistory, { status: 'failed' })
+})
 
 test('ContinuedResponse is manual only and binds all controls, outcomes and capture', t => {
   const valid = fixture(t, 'ContinuedResponse', 'Windows')

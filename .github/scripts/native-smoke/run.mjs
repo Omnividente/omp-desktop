@@ -43,7 +43,7 @@ const result = {
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName, copyFixture, continuedBytes
+let current, host, settings, appEnv, sessionName, copyFixture, continuedBytes, shakeBytes
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -111,7 +111,8 @@ async function seed() {
   }
   const copyRoute = env.SCENARIO === 'SessionCopy'
   const continuedRoute = env.SCENARIO === 'ContinuedResponse'
-  if (continuedRoute) requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
+  const shakeRoute = env.SCENARIO === 'ShakeHistory'
+  if (continuedRoute || shakeRoute) requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
   // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
   if (env.SCENARIO === 'ArchiveEnter') {
     requireThat(!local, 'hosted-only')
@@ -145,6 +146,31 @@ async function seed() {
     ]
     const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
     if (title === 'Cobalt report') sessionName = name
+    if (shakeRoute && name === sessionName) {
+      rows[1].message.content = [{ type: 'text', text: 'Entry point cobalt.' }]
+      const append = fields => {
+        const at = Date.parse(timestamp) + rows.length
+        rows.push({ id: (0xa5460000 + rows.length).toString(16), parentId: rows.at(-1).id,
+          timestamp: new Date(at).toISOString(), ...fields })
+      }
+      const carrier = (tag, marker) => append({ type: 'custom', customType: 'shake-delta-v1',
+        data: { at: Date.parse(timestamp), ops: [{ kind: 'prune', entryId: rows[1].id,
+          toolCallId: 'offline-call', notice: 'SHAKE_PRIVATE_OP_' + tag }],
+          anchor: { entryId: 'SHAKE_PRIVATE_ANCHOR_' + tag, tokensRemoved: 2,
+            contextSnapshot: { promptTokens: 7, nonMessageTokens: 1 } }, ...(marker && { marker }) } })
+      // Two tall but distinct dialogue rows leave room to demonstrate an actual
+      // scroll to the second divider. All six expected articles fit in the overscan.
+      const reply = label => append({ type: 'message', message: { role: 'assistant', stopReason: 'stop',
+        timestamp: Date.parse(timestamp) + rows.length, content: [{ type: 'text',
+          text: Array.from({ length: 28 }, (_, i) => label + ' paragraph ' + (i + 1) + '.').join('\n\n') }] } })
+      carrier('FIRST', { method: 'shake', trigger: 'shake', tokensBefore: 811, tokensAfter: 704 })
+      append({ type: 'custom', customType: 'fixture-event', data: 'Ordinary extension note.' })
+      reply('Middle reply')
+      carrier('MISSING')
+      carrier('MALFORMED', { method: 'shake', trigger: 'shake', tokensBefore: null })
+      carrier('LAST', { method: 'spotlight', trigger: 'idle-timer', tokensBefore: 569, tokensAfter: 420 })
+      reply('Closing reply')
+    }
     if (continuedRoute && name === sessionName) {
       rows[1].message.content = [{ type: 'text', text: 'First question.' }]
       // Match the upstream durable mark: both error turns retain committed text
@@ -178,6 +204,7 @@ async function seed() {
     await writeFile(file(`sessions/${name}`), bytes, { flag: 'wx' })
     if (copyRoute) copyFixture.sources.set(name, bytes)
     if (continuedRoute && name === sessionName) continuedBytes = bytes
+    if (shakeRoute && name === sessionName) shakeBytes = bytes
   }
 }
 
@@ -449,6 +476,81 @@ async function sessionCopy() {
   return { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help }
+}
+
+async function shakeHistory() {
+  await click(search)
+  await host.text('cobalt')
+  await wait('filtered-session', `${query(search)}.value === 'cobalt' && ${visible(target)} && !${query(other)} && ${count('.session-select')} === 1`)
+  await click('.session-item .session-transcript')
+  const panel = '.transcript-panel'
+  const exact = `${count(panel)} === 1 && ${query('#transcript-title')}?.textContent === 'Cobalt report' &&
+    ${query('.transcript-header small')}?.getAttribute('title') === ${JSON.stringify(file('sessions/' + sessionName))} &&
+    !${query('.terminal-tab')}`
+  const group = '.transcript-filter[aria-label="History contents"]'
+  const setMode = async (selector, label) => {
+    await wait('shake-reader', `${exact} && ${visible(selector)} && ${query(selector)}.textContent.trim() === ${JSON.stringify(label)}`)
+    if (await host.evaluate(`${query(selector)}.getAttribute('aria-pressed') !== 'true'`)) await click(selector)
+    await wait('shake-reader', `${query(selector)}.getAttribute('aria-pressed') === 'true'`)
+  }
+  const jump = '.transcript-toolbar > button.button.secondary'
+  const checkRows = all => `(() => {
+    const panel = document.querySelector('.transcript-panel')
+    const rows = [...panel.querySelectorAll('article.transcript-entry')]
+    if (panel.textContent.includes('SHAKE_PRIVATE') ||
+        [...panel.querySelectorAll('[title],[aria-label]')].some(el =>
+          ['title','aria-label'].some(key => el.getAttribute(key)?.includes('SHAKE_PRIVATE')))) return false
+    const kinds = rows.map(row => row.dataset.category + ':' + row.dataset.role).join(',')
+    const expected = ${all} ? 'dialogue:user,compaction:system,service:event,dialogue:assistant,compaction:system,dialogue:assistant'
+      : 'dialogue:user,dialogue:assistant,dialogue:assistant'
+    if (kinds !== expected || rows.some((row, i) => row.dataset.virtualIndex !== String(i))) return false
+    const bodies = rows.filter(row => row.dataset.category === 'dialogue').map(row => row.querySelector('.markdown-content')?.textContent.trim())
+    if (bodies[0] !== 'Entry point cobalt.' || !bodies[1]?.includes('Middle reply paragraph 28.') ||
+        !bodies[2]?.includes('Closing reply paragraph 28.')) return false
+    if (!${all}) return !panel.querySelector('${jump}')
+    const divider = (row, method, before, after) => row.querySelector('.transcript-speaker strong')?.textContent === 'Context compacted' &&
+      !row.querySelector('.markdown-copy-button,.markdown-content') &&
+      JSON.stringify([...row.querySelectorAll('.transcript-compaction-details span')].map(el => el.textContent.trim())) ===
+        JSON.stringify(['Method: ' + method, 'Tokens before: ' + before, 'Estimated tokens after: ' + after])
+    return rows[2].querySelector('.markdown-content')?.textContent.trim() === JSON.stringify('Ordinary extension note.') &&
+      rows[2].querySelector('[title="fixture-event"]') && rows[2].querySelector('.markdown-copy-button') &&
+      divider(rows[1], 'Local trimming (shake)', 811, 704) && divider(rows[4], 'Unknown', 569, 420) &&
+      panel.querySelector('${jump}')?.textContent.trim() === 'Go to last compaction'
+  })()`
+  await setMode(group + ' button:first-child', 'Dialogue only')
+  await setMode('.transcript-filter[aria-label="Message display"] button:first-child', 'Formatted')
+  await wait('shake-dialogue', `${exact} && ${checkRows(false)}`)
+  record('shake-dialogue')
+  await setMode(group + ' button:nth-child(2)', 'Dialogue + service')
+  await wait('shake-dividers', `${exact} && ${checkRows(true)}`)
+  record('shake-dividers')
+
+  const find = '.transcript-search-field input'
+  const matches = ".transcript-find-navigation [role='status']"
+  await click(find)
+  await host.text('SHAKE_PRIVATE_OP')
+  await wait('shake-search', `${query(find)}.value === 'SHAKE_PRIVATE_OP' && ${query(matches)}?.innerText.trim() === '0 / 0'`)
+  await click('.transcript-search-field button')
+  await wait('shake-search', `${query(find)}.value === ''`)
+  await click(find)
+  await host.text('Entry point cobalt.')
+  const scroll = query('.transcript-scroll')
+  const last = query("article[data-category='compaction'][data-virtual-index='4']")
+  await wait('shake-search', `${query(matches)}?.innerText.trim() === '1 / 1' && ${query(find)}.value === 'Entry point cobalt.' &&
+    ${last}.getBoundingClientRect().top > ${scroll}.getBoundingClientRect().bottom && ${scroll}.scrollTop < 50`)
+  record('shake-search')
+  await click(jump)
+  await wait('shake-jump', `${exact} && ${checkRows(true)} && ${query(find)}.value === '' && ${scroll}.scrollTop > 100 &&
+    Math.abs(${last}.getBoundingClientRect().top - ${scroll}.getBoundingClientRect().top) <= 3 &&
+    ${last}.getBoundingClientRect().bottom <= ${scroll}.getBoundingClientRect().bottom`)
+  record('shake-jump')
+  await capture('shake-history')
+  await click('.transcript-header-actions .icon-button[title="Close"]')
+  await wait('history-closed', `!${query(panel)} && !${query('.terminal-tab')}`)
+  requireThat(shakeBytes && readEvidence(file('sessions/' + sessionName), shakeBytes.length)?.equals(shakeBytes), 'shake-source')
+  record('shake-source')
+  return { exactReaderPath: true, dialogueOnlyRows: 3, orderedDividers: 2, ordinaryCustomRetained: true,
+    markerCopyButtonsAbsent: true, rawSearchMatches: 0, latestDividerJump: true, sessionBytesUnchanged: true, terminalTabAbsent: true }
 }
 
 async function continuedResponse() {
@@ -775,7 +877,7 @@ try {
   record('launch')
   await open()
   // Match the final English viewport of layout() for a targeted Markdown capture.
-  if (['Markdown', 'ContinuedResponse'].includes(env.SCENARIO)) await host.resize(1400, 880)
+  if (['Markdown', 'ContinuedResponse', 'ShakeHistory'].includes(env.SCENARIO)) await host.resize(1400, 880)
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown') || env.SCENARIO === 'ArchiveEnter') {
     await run('Sessions', sessions)
@@ -792,6 +894,7 @@ try {
     }
   }
   if (selected('Settings')) await run('Settings', preferences)
+  if (env.SCENARIO === 'ShakeHistory') await run('ShakeHistory', shakeHistory)
   if (env.SCENARIO === 'ContinuedResponse') await run('ContinuedResponse', continuedResponse)
   if (env.SCENARIO === 'SessionCopy') await run('SessionCopy', sessionCopy)
   if (env.SCENARIO === 'SettingsFonts') await run('SettingsFonts', () => preferences(true))

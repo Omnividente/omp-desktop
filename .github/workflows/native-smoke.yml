@@ -28,9 +28,9 @@ on:
         options: [both, Windows, Linux]
         default: both
       scenario:
-        description: Scenario (ArchiveEnter checks search keyboard; ContinuedResponse checks saved retry recovery; Markdown includes Sessions; SessionCopy checks saved copies; ProviderSettings checks model and fallback settings; SettingsFonts checks fonts; Navigation uses two PTYs)
+        description: Scenario (ArchiveEnter checks search keyboard; ContinuedResponse checks saved retry recovery; ShakeHistory checks saved compaction markers; Markdown includes Sessions; SessionCopy checks saved copies; ProviderSettings checks model and fallback settings; SettingsFonts checks fonts; Navigation uses two PTYs)
         type: choice
-        options: [all, Terminal, Sessions, ArchiveEnter, ContinuedResponse, SessionCopy, Markdown, Settings, SettingsFonts, ProviderSettings, Navigation, TerminalMonitorSwap, Interface]
+        options: [all, Terminal, Sessions, ArchiveEnter, ContinuedResponse, ShakeHistory, SessionCopy, Markdown, Settings, SettingsFonts, ProviderSettings, Navigation, TerminalMonitorSwap, Interface]
         default: all
   workflow_call:
     inputs:
@@ -71,7 +71,7 @@ jobs:
           [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$BRANCH" == main || "$BRANCH" =~ ^dot/[A-Za-z0-9._/-]+$ ]]
           git check-ref-format "refs/heads/$BRANCH"
-          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|ArchiveEnter|ContinuedResponse|SessionCopy|Markdown|Settings|SettingsFonts|ProviderSettings|Navigation|TerminalMonitorSwap|Interface)$ ]]
+          [[ "$SCENARIO" =~ ^(all|Terminal|Sessions|ArchiveEnter|ContinuedResponse|ShakeHistory|SessionCopy|Markdown|Settings|SettingsFonts|ProviderSettings|Navigation|TerminalMonitorSwap|Interface)$ ]]
           case "$PLATFORM" in
             both) runners='["windows-2022","ubuntu-24.04"]' ;;
             Windows) runners='["windows-2022"]' ;;
@@ -206,7 +206,7 @@ jobs:
           if (result.status !== 'passed') process.exitCode = 1
           JS
       - name: Retain structured result and app-only screenshots
-        if: ${{ always() && steps.finalize.outputs.ready == 'true' && env.SCENARIO != 'SessionCopy' && env.SCENARIO != 'ProviderSettings' && env.SCENARIO != 'TerminalMonitorSwap' && env.SCENARIO != 'ContinuedResponse' }}
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' && env.SCENARIO != 'SessionCopy' && env.SCENARIO != 'ProviderSettings' && env.SCENARIO != 'TerminalMonitorSwap' && env.SCENARIO != 'ContinuedResponse' && env.SCENARIO != 'ShakeHistory' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.os }}-${{ github.run_attempt }}
@@ -222,6 +222,16 @@ jobs:
             ${{ runner.temp }}/native-evidence/settings-restarted.png
             ${{ runner.temp }}/native-evidence/navigation-focus.png
             ${{ runner.temp }}/native-evidence/terminal-unicode-exit.png
+          retention-days: 14
+          if-no-files-found: error
+      - name: Retain only the Shake marker receipt and synthetic reader
+        if: ${{ always() && steps.finalize.outputs.ready == 'true' && env.SCENARIO == 'ShakeHistory' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-evidence/shake-history.png
           retention-days: 14
           if-no-files-found: error
       - name: Retain only the continued response receipt and synthetic reader
