@@ -467,6 +467,8 @@ export const UI_TEXT = {
     projectDialogueAssistant: "Ответ",
     projectDialogueUser: "Пользователь",
     searchSessions: "Поиск сессий",
+    searchSessionsReadHint:
+      "Enter откроет единственное однозначное совпадение только для чтения, без запуска OMP.",
     sessionScheduleFilter: "Отложенные запросы",
     sessionScheduleScope: "Область просмотра",
     sessionScheduleCurrentProject: "Текущий проект",
@@ -2219,6 +2221,8 @@ export const UI_TEXT = {
     projectDialogueAssistant: "Assistant",
     projectDialogueUser: "User",
     searchSessions: "Search sessions",
+    searchSessionsReadHint:
+      "Press Enter to open a single unambiguous match in read-only mode without starting OMP.",
     sessionScheduleFilter: "Scheduled prompts",
     sessionScheduleScope: "View scope",
     sessionScheduleCurrentProject: "Current project",
@@ -3970,6 +3974,7 @@ export const UI_TEXT = {
     projectDialogueAssistant: "助手",
     projectDialogueUser: "用户",
     searchSessions: "搜索会话",
+    searchSessionsReadHint: "只有一个明确匹配项时，按 Enter 键以只读模式打开，不会启动 OMP。",
     sessionScheduleFilter: "已计划的提示词",
     sessionScheduleScope: "查看范围",
     sessionScheduleCurrentProject: "当前项目",

@@ -8037,6 +8037,93 @@ describe("App lifecycle serialization", () => {
     },
   )
 
+  it.each([false, true])(
+    "reads only the typed archive search identity and returns to the query without OMP (replaced=%s)",
+    async (replaced) => {
+      const amber = { ...bootstrap.sessions[0], title: "Amber history" }
+      const cobalt = {
+        ...amber,
+        title: "Cobalt history",
+        id: "cobalt",
+        filePath: "C:/fixture/sessions/cobalt.jsonl",
+      }
+      vi.mocked(api.bootstrap).mockResolvedValue({
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompAvailable: false },
+        settings: { ...bootstrap.settings, language: "en", lastWorkspace: amber.cwd },
+        sessions: [amber, cobalt],
+      })
+      invokeMock.mockImplementation((cmd) =>
+        cmd === "read_session_transcript"
+          ? Promise.resolve({
+              session: replaced ? { ...amber, filePath: cobalt.filePath } : cobalt,
+              entries: [
+                {
+                  id: "marker",
+                  timestamp: "",
+                  role: "assistant",
+                  text: replaced ? "Amber replacement" : "Cobalt only",
+                  dialogueText: replaced ? "Amber replacement" : "Cobalt only",
+                  category: "dialogue",
+                },
+              ],
+              updatedAt: 1,
+              truncated: false,
+              malformedRecords: 0,
+              incompleteLastRecord: false,
+            })
+          : undefined,
+      )
+      await act(async () => root.render(<App />))
+      const input = element<HTMLInputElement>('.search-box input[aria-label="Search sessions"]')
+      const press = (type: "keydown" | "keyup", key = "Enter", node: HTMLElement = input) =>
+        act(async () =>
+          node.dispatchEvent(
+            new KeyboardEvent(type, { key, code: key, bubbles: true, cancelable: true }),
+          ),
+        )
+      const reads = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "read_session_transcript")
+      act(() => {
+        input.focus()
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "cobalt",
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      await press("keydown")
+      expect(reads()).toHaveLength(0)
+      await press("keyup")
+      expect(reads()).toEqual([
+        [
+          "read_session_transcript",
+          {
+            path: cobalt.filePath,
+            projectDialogueScope: {
+              workspacePath: amber.cwd,
+              sessionId: cobalt.id,
+              cwd: cobalt.cwd,
+              createdAt: cobalt.createdAt,
+            },
+          },
+          undefined,
+        ],
+      ])
+      const panel = element<HTMLElement>(".transcript-panel")
+      expect(panel.textContent).toContain(
+        replaced ? t("en", "projectDialogueChanged") : "Cobalt only",
+      )
+      expect(panel.textContent).not.toContain("Amber replacement")
+      expect(panel.querySelector(".transcript-reread-button")).toBeNull()
+      await press("keydown", "Escape", panel)
+      expect(container.querySelector(".transcript-panel")).toBeNull()
+      expect(input.value).toBe("cobalt")
+      expect(document.activeElement).toBe(input)
+      expect(api.startTerminal).not.toHaveBeenCalled()
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "write_terminal")).toBe(false)
+    },
+  )
+
   it("clears all history filters from zero results and returns focus to search", async () => {
     const alpha = {
       ...bootstrap.sessions[0],

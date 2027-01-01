@@ -66,7 +66,7 @@ Start with [installation](../README.md#installation). See also [privacy and prov
 
 - Session selection and rename drafts use the JSONL path, not only `id`, so imported sessions with the same ID in different projects do not replace each other. Late background history discovery and a superseded terminal launch do not override the user's tab choice.
 
-- Search, open, and resume existing sessions. Clearing search keeps the input focused. Selecting a search result reveals its row in the full long list and retains focus belonging to that selection without overriding a newer user action.
+- Search, open, and resume existing sessions. Press Enter in a nonempty archive search to read its single unambiguous direct match without starting OMP or clearing the search. This read-only view checks the selected project and recorded session identity; it does not show saved launch schedules. If an older history or an alternate path cannot be verified, the row’s Read button still opens the ordinary reader. Clearing search keeps the input focused. Selecting a search result reveals its row in the full long list and retains focus belonging to that selection without overriding a newer user action.
 
 - Session search matches canonically equivalent Unicode (NFC) without rewriting persisted IDs, paths or titles. Recorded model intersects text search and uses the saved summary model, not every model in a dialogue. Expand all / Collapse all manage session chains; search and model filters disable these actions to preserve manual expansion.
 
