@@ -197,6 +197,7 @@ import {
   localeTag,
   mergeSessionIntoPayload,
   normalizedPath,
+  uniqueArchiveReadTarget,
   otherTerminalProject,
   replaceTerminalAfterRestart,
   reorderTerminalTabs,
@@ -966,6 +967,7 @@ function App() {
     transcriptDialogueTarget,
     visibleEntries: visibleTranscriptEntries,
     loadTranscript,
+    loadArchiveRead,
     loadDialogueMatch,
     refreshTranscript,
     loadTranscriptPath,
@@ -6006,6 +6008,25 @@ function App() {
                   })
               : undefined,
             allSessions: workspaceSessions,
+            archiveReadScope: selectedWorkspace
+              ? {
+                  projectKey: selectedWorkspace.key,
+                  catalog: payload.sessions,
+                  read: (session) => {
+                    const epoch = workspaceSelectionRequestRef.current
+                    const owner = () => {
+                      const now = titlePayloadRef.current
+                      return (
+                        !!now &&
+                        currentWorkspacePathRef.current === selectedWorkspace.path &&
+                        workspaceSelectionRequestRef.current === epoch &&
+                        uniqueArchiveReadTarget(now.sessions, session, now.runtime.platform)
+                      )
+                    }
+                    void loadArchiveRead(session, selectedWorkspace.path, owner)
+                  },
+                }
+              : undefined,
             deletingSessionId,
             lang,
             launching,

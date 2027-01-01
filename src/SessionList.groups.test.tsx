@@ -569,6 +569,185 @@ it("starts a new filter or project at the top without moving the list on refresh
   expect(current.onLaunchSession).not.toHaveBeenCalled()
 })
 
+function searchKey(
+  input: HTMLInputElement,
+  type: "keydown" | "keyup",
+  init: KeyboardEventInit = {},
+  cancelled = false,
+  altGraph = false,
+) {
+  const event = new KeyboardEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    key: "Enter",
+    code: "Enter",
+    ...init,
+  })
+  if (altGraph)
+    Object.defineProperty(event, "getModifierState", { value: (key: string) => key === "AltGraph" })
+  if (cancelled) event.preventDefault()
+  act(() => input.dispatchEvent(event))
+}
+
+it("reads the one direct archive search match, not its visible ancestors or a terminal", async () => {
+  const data = sessions(3)
+  await render({
+    ...props(data),
+    search: "chain 0",
+    visibleSessions: [data[0]],
+    archiveReadScope: { projectKey: data[0].projectKey, catalog: data, read: vi.fn() },
+    canLaunch: false,
+  })
+  const input = container.querySelector<HTMLInputElement>(".search-box input")!
+  expect(titles()).toEqual(["chain 2", "chain 1", "chain 0"])
+  input.focus()
+  searchKey(input, "keyup")
+  searchKey(input, "keydown")
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+  searchKey(input, "keyup")
+  searchKey(input, "keyup")
+  expect(current.archiveReadScope!.read).toHaveBeenCalledExactlyOnceWith(data[0])
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+  expect(current.onSelectSession).not.toHaveBeenCalled()
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+  expect(current.onNewSession).not.toHaveBeenCalled()
+  expect(input.value).toBe("chain 0")
+})
+
+it("ignores interrupted archive search Enter and refuses stale or ambiguous targets", async () => {
+  const data = sessions(2)
+  const target = data[0]
+  const scope = { projectKey: target.projectKey, catalog: data, read: vi.fn() }
+  const base = {
+    ...props(data),
+    visibleSessions: [target],
+    search: target.title,
+    archiveReadScope: scope,
+    platform: "windows",
+  }
+  await render(base)
+  const input = container.querySelector<HTMLInputElement>(".search-box input")!
+  input.focus()
+  const down = () => searchKey(input, "keydown")
+  const up = () => searchKey(input, "keyup")
+  for (const init of [
+    { shiftKey: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { repeat: true },
+    { isComposing: true },
+    { keyCode: 229 },
+    { code: "Space" },
+  ]) {
+    searchKey(input, "keydown", init)
+    up()
+    down()
+    searchKey(input, "keyup", init)
+  }
+  searchKey(input, "keydown", {}, false, true)
+  up()
+  down()
+  searchKey(input, "keyup", {}, false, true)
+  act(() => input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })))
+  down()
+  up()
+  act(() => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })))
+  searchKey(input, "keydown", {}, true)
+  up()
+  down()
+  searchKey(input, "keyup", {}, true)
+  down()
+  searchKey(input, "keydown", { repeat: true })
+  up()
+  down()
+  searchKey(input, "keyup", { code: "NumpadEnter", location: 3 })
+  down()
+  input.blur()
+  input.focus()
+  up()
+  down()
+  act(() => input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })))
+  up()
+  down()
+  await render({ search: "different", visibleSessions: [data[1]] })
+  await render(base)
+  up()
+  down()
+  await render({ selectedWorkspacePath: "/another" })
+  await render(base)
+  up()
+  down()
+  container.setAttribute("inert", "")
+  up()
+  container.removeAttribute("inert")
+  input.focus()
+  expect(document.activeElement).toBe(input)
+  const modal = document.createElement("section")
+  modal.setAttribute("aria-modal", "true")
+  document.body.append(modal)
+  try {
+    down()
+    up()
+  } finally {
+    modal.remove()
+  }
+  for (const failed of [
+    { search: " " },
+    { visibleSessions: [] },
+    { visibleSessions: data },
+    { visibleSessions: [{ ...target }] },
+    { deletingSessionId: data[1].id },
+    { renamingSessionId: target.id },
+    { archiveReadScope: { ...scope, projectKey: "other" } },
+    { archiveReadScope: { ...scope, catalog: [...data, { ...target, filePath: "/other" }] } },
+    {
+      archiveReadScope: {
+        ...scope,
+        catalog: [
+          ...data,
+          {
+            ...data[1],
+            projectKey: "other",
+            filePath: target.filePath.toUpperCase().replaceAll("/", "\\"),
+          },
+        ],
+      },
+    },
+  ]) {
+    await render({ ...base, ...failed })
+    input.focus() // An active row rename initially focuses its own editor.
+    expect(document.activeElement).toBe(input)
+    down()
+    up()
+  }
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+  expect(current.onLaunchSession).not.toHaveBeenCalled()
+  expect(current.onSelectSession).not.toHaveBeenCalled()
+  expect(scope.read).not.toHaveBeenCalled()
+  await render(base)
+  down()
+  up()
+  expect(scope.read).toHaveBeenCalledExactlyOnceWith(target)
+})
+
+it("does not read a POSIX workspace spelling collision as the selected archive", async () => {
+  const data = sessions(1).map((row) => ({ ...row, projectKey: "/p/main", cwd: "/p\\main" }))
+  const read = vi.fn()
+  await render({
+    ...props(data),
+    selectedWorkspacePath: "/p/main",
+    search: data[0].title,
+    archiveReadScope: { projectKey: "/p/main", catalog: data, read },
+  })
+  const input = container.querySelector<HTMLInputElement>(".search-box input")!
+  input.focus()
+  searchKey(input, "keydown")
+  searchKey(input, "keyup")
+  expect(read).not.toHaveBeenCalled()
+  expect(current.onLoadTranscript).not.toHaveBeenCalled()
+})
+
 it("reports direct text matches independently of visible ancestors and total sessions", async () => {
   const data = sessions(3, "chain")
   await render({ ...props(data), search: "chain 0", visibleSessions: [data[0]] })

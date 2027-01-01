@@ -80,6 +80,63 @@ afterEach(() => {
   container.remove()
 })
 
+it("keeps an archive search read bound to the same current owner, including refresh", async () => {
+  const snapshot = transcript("/cobalt.jsonl")
+  const expected = snapshot.session
+  const valid = vi.fn(() => true)
+  const open = () => state.loadArchiveRead(expected, "/selected-workspace", valid)
+  const replaced = { ...snapshot, session: { ...expected, id: "amber", title: "Amber only" } }
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(replaced)
+  await act(async () => open())
+  const scope = {
+    workspacePath: "/selected-workspace",
+    sessionId: expected.id,
+    cwd: expected.cwd,
+    createdAt: expected.createdAt,
+  }
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(expected.filePath, undefined, scope)
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toBeTruthy()
+  expect(state.transcriptSession).toBe(expected)
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(snapshot)
+  await act(async () => state.refreshTranscript())
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(expected.filePath, undefined, scope)
+  expect(state.transcript).toBe(snapshot)
+  expect(state.transcriptSavedBranchAllowed).toBe(false)
+  const before = vi.mocked(readSessionTranscript).mock.calls.length
+  await act(async () => state.refreshTranscript(transcript("/different.jsonl").session))
+  await act(async () => state.refreshTranscript({ ...expected, id: "another-id" }))
+  expect(readSessionTranscript).toHaveBeenCalledTimes(before)
+  expect(state.transcript).toBe(snapshot)
+  const held = pendingRead()
+  let loading!: Promise<void>
+  act(() => {
+    loading = state.refreshTranscript()
+  })
+  valid.mockReturnValue(false)
+  await act(async () => {
+    held.resolve(snapshot)
+    await loading
+  })
+  expect(state.transcript).toBeNull()
+  expect(state.transcriptError).toBeTruthy()
+
+  valid.mockReturnValue(true)
+  const obsolete = pendingRead()
+  act(() => {
+    loading = open()
+  })
+  const amber = transcript("/amber.jsonl")
+  vi.mocked(readSessionTranscript).mockResolvedValueOnce(amber)
+  await act(async () => state.loadTranscript(amber.session))
+  await act(async () => {
+    obsolete.resolve(snapshot)
+    await loading
+  })
+  expect(state.transcript).toBe(amber)
+  expect(readSessionTranscript).toHaveBeenLastCalledWith(amber.session.filePath)
+})
+
 it("does not reopen a reader closed while a direct-path read was pending", async () => {
   const read = pendingRead()
   let loading!: Promise<void>

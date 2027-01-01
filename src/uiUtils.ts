@@ -116,6 +116,31 @@ export function normalizedPath(path: string, platform: string): string {
   return platform === "windows" ? normalized.toLocaleLowerCase("en-US") : normalized
 }
 
+export function uniqueArchiveReadTarget(
+  catalog: readonly SessionSummary[],
+  target: SessionSummary,
+  platform: string,
+): boolean {
+  const key = (path: string) => (platform === "windows" ? normalizedPath(path, platform) : path)
+  const path = key(target.filePath)
+  let found = false
+  for (const row of catalog) {
+    if (row.id !== target.id && key(row.filePath) !== path) continue
+    if (
+      found ||
+      row.id !== target.id ||
+      row.filePath !== target.filePath ||
+      row.projectKey !== target.projectKey ||
+      row.cwd !== target.cwd ||
+      row.createdAt !== target.createdAt ||
+      row.source !== target.source
+    )
+      return false
+    found = true
+  }
+  return found
+}
+
 export function overviewLiteralPath(path: string, platform: string): string | null {
   if (path.includes("\0") || path.includes("\ufffd")) return null
   if (platform === "windows") {

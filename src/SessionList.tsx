@@ -26,6 +26,8 @@ import {
   buildSessionTree,
   filterSessionTree,
   flattenSessionTree,
+  normalizedPath,
+  uniqueArchiveReadTarget,
   sessionGroupExpansionIds,
   tabMatchesSession,
 } from "./uiUtils"
@@ -48,6 +50,11 @@ export type NativePinLocateRequest = Pick<
 export interface SessionListProps {
   lang: Lang
   allSessions: SessionSummary[]
+  archiveReadScope?: {
+    projectKey: string
+    catalog: SessionSummary[]
+    read: (session: SessionSummary) => void
+  }
   visibleSessions: SessionSummary[]
   workspaceSessionsCount: number
   search: string
@@ -121,6 +128,7 @@ export function SessionList({
 
 function SessionListContent({
   allSessions,
+  archiveReadScope,
   lang,
   visibleSessions,
   workspaceSessionsCount,
@@ -247,6 +255,94 @@ function SessionListContent({
     () => flattenSessionTree(filteredTree, expandedSessionIds, filtersActive),
     [expandedSessionIds, filteredTree, filtersActive],
   )
+
+  const catalog = archiveReadScope?.catalog
+  const projectKey = archiveReadScope?.projectKey
+  // Only scan for collisions on a deliberate press, not while typing or polling.
+  // A different committed search, workspace or snapshot invalidates the entire gesture.
+  const readSearchMatch = useMemo(() => {
+    const target = matchingSessions.length === 1 ? matchingSessions[0] : null
+    if (
+      !search.trim() ||
+      !selectedWorkspacePath ||
+      !catalog ||
+      !target ||
+      target.projectKey !== projectKey ||
+      !target.id ||
+      !target.filePath ||
+      (platform !== "windows" &&
+        target.cwd !== selectedWorkspacePath &&
+        normalizedPath(target.cwd, platform) === normalizedPath(selectedWorkspacePath, platform)) ||
+      deletingSessionId !== null ||
+      renamingSessionId === target.id
+    )
+      return null
+    return () => {
+      if (!flattenedSessions.some((row) => row.session === target)) return null
+      return uniqueArchiveReadTarget(catalog, target, platform) ? target : null
+    }
+  }, [
+    catalog,
+    projectKey,
+    selectedWorkspacePath,
+    search,
+    matchingSessions,
+    flattenedSessions,
+    deletingSessionId,
+    renamingSessionId,
+    platform,
+  ])
+  const composingSearch = useRef(false)
+  const armedRead = useRef<{
+    resolve: NonNullable<typeof readSearchMatch>
+    session: SessionSummary
+    owner: string
+  } | null>(null)
+  const cancelRead = () => {
+    armedRead.current = null
+  }
+  const handleSearchEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    const armed = armedRead.current
+    cancelRead()
+    const input = event.currentTarget
+    const doc = input.ownerDocument
+    if (
+      !readSearchMatch ||
+      event.nativeEvent.key !== "Enter" ||
+      (event.code !== "" &&
+        event.code !== "Unidentified" &&
+        event.code !== "Enter" &&
+        event.code !== "NumpadEnter") ||
+      event.defaultPrevented ||
+      event.repeat ||
+      composingSearch.current ||
+      event.getModifierState("AltGraph") ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.target !== input ||
+      input !== doc.activeElement ||
+      !doc.hasFocus() ||
+      input.value !== search ||
+      doc.hidden ||
+      input.closest('[hidden], [inert], [aria-hidden="true"]') ||
+      doc.querySelector('[aria-modal="true"], dialog[open]')
+    )
+      return
+    const owner = `${event.code}:${event.location}`
+    if (event.type === "keydown") {
+      const session = readSearchMatch()
+      if (!session) return
+      armedRead.current = { resolve: readSearchMatch, session, owner }
+    } else {
+      if (armed?.resolve !== readSearchMatch || armed.owner !== owner) return
+      archiveReadScope?.read(armed.session)
+    }
+    event.preventDefault()
+  }
 
   useEffect(() => {
     selectionExpansionRef.current = null
@@ -654,7 +750,27 @@ function SessionListContent({
           <input
             ref={searchInputRef}
             aria-label={t(lang, "searchSessions")}
-            onChange={(event) => onSearchChange(event.target.value)}
+            aria-description={t(lang, "searchSessionsReadHint")}
+            title={t(lang, "searchSessionsReadHint")}
+            onBlur={() => {
+              composingSearch.current = false
+              cancelRead()
+            }}
+            onCompositionStart={() => {
+              composingSearch.current = true
+              cancelRead()
+            }}
+            onCompositionEnd={() => {
+              composingSearch.current = false
+              cancelRead()
+            }}
+            onPointerDown={cancelRead}
+            onKeyDown={handleSearchEnter}
+            onKeyUp={handleSearchEnter}
+            onChange={(event) => {
+              cancelRead()
+              onSearchChange(event.target.value)
+            }}
             placeholder={t(lang, "searchSessions")}
             value={search}
           />
