@@ -12499,7 +12499,10 @@ mod tests {
         let missing = directory.join("apple-terminal-42");
         let absent = super::own_breadcrumb_snapshot(captured.clone(), &missing);
         assert!(absent.is_empty());
-        assert_eq!(absent.capacity(), HashMap::<PathBuf, u128>::new().capacity());
+        assert_eq!(
+            absent.capacity(),
+            HashMap::<PathBuf, u128>::new().capacity()
+        );
 
         let retained = super::own_breadcrumb_snapshot(captured, &direct);
         let expected = HashMap::from([(direct, 17)]);
