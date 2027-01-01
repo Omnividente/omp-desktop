@@ -131,7 +131,7 @@ async function mount(props: Partial<ComponentProps<typeof SessionCopyModal>> = {
   )
 }
 async function choose() {
-  await act(async () => button("Choose destination folder").click())
+  await act(async () => button("Choose project folder").click())
 }
 async function copy() {
   await act(async () => button("Create copy").click())
@@ -154,6 +154,46 @@ afterEach(() => {
   opener.remove()
 })
 describe("Session copy confirmation", () => {
+  it.each([
+    {
+      language: "ru",
+      help: "Копия сохраняется в истории сессий выбранного проекта, а не в его рабочей папке. Соседняя папка артефактов сессии тоже копируется, если она есть. Для медиафайлов из общего хранилища OMP сохраняются только ссылки, а не сами файлы. Ссылки работают, только если файлы есть в хранилище, которое использует OMP. Оригинал не изменится. Сессия не запустится автоматически.",
+      target: "Целевой проект",
+      chooseLabel: "Выбрать папку проекта",
+      confirmLabel: "Создать копию",
+    },
+    {
+      language: "en",
+      help: "The copy goes into the selected project's session history, not its working folder. The session's adjacent artifact folder is copied if present. For media in OMP's shared store, the copy keeps the references, not the files. The references work only if the files are in the store OMP uses. The original stays unchanged. No session starts automatically.",
+      target: "Target project",
+      chooseLabel: "Choose project folder",
+      confirmLabel: "Create copy",
+    },
+    {
+      language: "zh",
+      help: "副本保存在所选项目的会话历史中，而不是项目的工作文件夹中。如果会话文件旁有对应的产物文件夹，也会一并复制。对于 OMP 共享存储中的媒体，只保留引用，不复制文件。只有 OMP 使用的存储中有相应文件时，才能通过引用打开媒体。原会话保持不变，也不会自动启动任何会话。",
+      target: "目标项目",
+      chooseLabel: "选择项目文件夹",
+      confirmLabel: "创建副本",
+    },
+  ] as const)("explains what gets copied before confirmation ($language)", async (labels) => {
+    const onOpenCopy = vi.fn(() => true)
+    await mount({ language: labels.language, canOpenCopy: true, onOpenCopy })
+    const dialog = container.querySelector('[role="dialog"]')!
+    const helpId = dialog.getAttribute("aria-describedby")
+    expect(helpId).toBeTruthy()
+    expect(document.getElementById(helpId!)?.textContent).toBe(labels.help)
+    expect(dialog.textContent).toContain(`${labels.target}: —`)
+    expect(button(labels.chooseLabel).disabled).toBe(false)
+    const confirm = button(labels.confirmLabel)
+    expect(confirm.disabled).toBe(true)
+    await act(async () => confirm.click())
+    expect(open).not.toHaveBeenCalled()
+    expect(importSessions).not.toHaveBeenCalled()
+    expect(imported).not.toHaveBeenCalled()
+    expect(onOpenCopy).not.toHaveBeenCalled()
+  })
+
   it.each([
     ["imported", false, true],
     ["copied", false, true],
@@ -361,7 +401,7 @@ describe("Session copy confirmation", () => {
     expect(open).toHaveBeenCalledWith({
       directory: true,
       multiple: false,
-      title: "Choose destination folder",
+      title: "Choose project folder",
     })
     expect(container.textContent).toContain("/synthetic/live")
     expect([...container.querySelectorAll("option")].map((o) => o.value)).toEqual(["skip", "copy"])
@@ -576,7 +616,7 @@ describe("Known copy destinations", () => {
       "Shared name — /synthetic/two",
     ])
     await select(workspaces[1].path)
-    expect(container.textContent).toContain("Destination folder: /synthetic/two")
+    expect(container.textContent).toContain("Target project: /synthetic/two")
     expect(open).not.toHaveBeenCalled()
     expect(importSessions).not.toHaveBeenCalled()
     await copy()
@@ -592,7 +632,7 @@ describe("Known copy destinations", () => {
     expect(known().value).toBe(workspaces[1].path)
     await mount({ workspaces: [workspaces[0]] })
     expect(known().value).toBe("")
-    expect(container.textContent).toContain("Destination folder: /synthetic/two")
+    expect(container.textContent).toContain("Target project: /synthetic/two")
     await copy()
     expect(importSessions).toHaveBeenCalledExactlyOnceWith([
       { path: session.filePath, targetCwd: workspaces[1].path, mode: "skip" },
@@ -606,7 +646,7 @@ describe("Known copy destinations", () => {
     expect(known().value).toBe(workspaces[0].path)
     await choose()
     expect(known().value).toBe("")
-    expect(container.textContent).toContain("Destination folder: /synthetic/live")
+    expect(container.textContent).toContain("Target project: /synthetic/live")
     await copy()
     expect(importSessions).toHaveBeenCalledExactlyOnceWith([
       { path: session.filePath, targetCwd: "/synthetic/live", mode: "skip" },
@@ -621,13 +661,13 @@ describe("Known copy destinations", () => {
     await choose()
     expect(known().disabled).toBe(true)
     await select(workspaces[1].path)
-    expect(container.textContent).toContain("Destination folder: —")
+    expect(container.textContent).toContain("Target project: —")
     await act(async () => picking.resolve(workspaces[0].path))
     expect(known().disabled).toBe(false)
     await copy()
     expect(known().disabled).toBe(true)
     await select(workspaces[1].path)
-    expect(container.textContent).toContain("Destination folder: /synthetic/one")
+    expect(container.textContent).toContain("Target project: /synthetic/one")
     await act(async () => importing.resolve(success))
     expect(importSessions).toHaveBeenCalledOnce()
   })
@@ -655,7 +695,7 @@ describe("Known copy destinations", () => {
     await copy()
     expect(known().disabled).toBe(true)
     await select(workspaces[0].path)
-    expect(container.textContent).toContain("Destination folder: /synthetic/two")
+    expect(container.textContent).toContain("Target project: /synthetic/two")
     expect(importSessions).toHaveBeenCalledTimes(2)
   })
   it("keeps source-busy confirmation blocked and supports explicitly chosen duplicate mode", async () => {
@@ -676,7 +716,7 @@ describe("Known copy destinations", () => {
   it("keeps folder choice when there are no known projects and localizes the selector", async () => {
     await mount({ workspaces: [] })
     expect(known()).toBeNull()
-    expect(button("Choose destination folder").disabled).toBe(false)
+    expect(button("Choose project folder").disabled).toBe(false)
     await mount({ workspaces, language: "ru" })
     expect(container.querySelector(".session-copy-project-field")?.textContent).toContain(
       "Известный проект",
