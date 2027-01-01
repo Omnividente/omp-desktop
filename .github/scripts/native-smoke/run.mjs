@@ -379,7 +379,69 @@ async function markdown() {
   requireThat(clipboardMatches(), 'clipboard-code')
   await wait('markdown-visibility', prepareMarkdown())
   await capture('markdown')
-  return { heading: true, fencedCode: true, table: true, clipboard: true }
+  let focusRetained
+  if (env.SCENARIO === 'Markdown') {
+    // The existing screenshot remains unchanged. Wait out the previous pointer
+    // copy's feedback so only a new activation can produce a fresh Copied state.
+    const status = query(copy + ' [role=status]')
+    await wait('copy-focus', `${count(copy)} === 1 && ${status}?.textContent === 'Copy block' &&
+      !${query(copy)}.matches(':disabled')`)
+    requireThat(await host.evaluate(`(() => {
+      const button = ${query(copy)}
+      button.focus({preventScroll:true})
+      return document.hasFocus() && document.activeElement === button
+    })()`), 'copy-focus')
+    await host.key('Enter')
+    await wait('copy-confirmed', `${status}?.textContent === 'Copied'`)
+    focusRetained = await wait('copy-focus', `document.hasFocus() && ${count(copy)} === 1 &&
+      ${status}?.textContent === 'Copied' && document.activeElement === ${query(copy)}`)
+    requireThat(clipboardMatches(), 'clipboard-code')
+    record('markdown-focus-verified')
+  }
+  return { heading: true, fencedCode: true, table: true, clipboard: true,
+    ...(focusRetained ? { focusRetained } : {}) }
+}
+
+// Only the explicitly selected Settings route exercises this handoff. Inspect the
+// synthetic installation; never activate an extension action or an external catalog.
+async function extensionJump() {
+  const panel = '#settings-panel-extensions', tab = '#settings-tab-extensions'
+  const search = '.workspace-settings .settings-jump [role="searchbox"]'
+  const matches = '.workspace-settings .settings-jump-results button'
+  const installed = panel + ' .ext-nav button:first-child'
+  const before = await readFile(settings)
+  const error = panel + ' .ext-feedback > [role="alert"] > div'
+  await click(search)
+  await host.text('mcp')
+  await wait('extension-jump-search', `document.hasFocus() && document.activeElement === ${query(search)} &&
+    ${query(search)}.value === 'mcp' && ${count(matches)} === 1 && ${query(matches + ' span')}?.textContent === 'Extensions'`)
+  await host.key('Enter')
+  // Accept the old wrapper for the pre-Tab observation so the baseline exercises
+  // the same real Tab. Neither an unready/disabled fieldset nor body focus counts.
+  const anchor = await wait('extension-jump-anchor', `(() => {
+    const panel = ${query(panel)}, tab = ${query(tab)}, button = ${query(installed)}, active = document.activeElement
+    return document.hasFocus() && panel?.getAttribute('role') === 'tabpanel' && tab?.getAttribute('aria-selected') === 'true' &&
+      panel.getAttribute('aria-labelledby') === tab.id && tab.textContent === 'Extensions' &&
+      (active === panel || active === ${query('#settings-extensions')}) &&
+      ${query(search)}.value === '' && button?.innerText === 'Installed' && !button.matches(':disabled') && active.id
+  })()`)
+  // The offline receiver has no valid OMP config path: this is the list-error
+  // branch, not successful inventory discovery. Do not mask an unexpected error.
+  const inventoryError = await wait('extension-jump-list', `${count(error)} === 1 &&
+    ${query(error)}.textContent === 'Source unavailable. Check your OMP settings.'`)
+  await host.key('Tab')
+  const forward = await wait('extension-jump-tab', `(() => {
+    const active = document.activeElement, button = ${query(installed)}
+    return document.hasFocus() && active === button && !button.matches(':disabled') &&
+      button.getAttribute('aria-pressed') === 'true' && button.innerText
+  })()`)
+  requireThat(anchor === 'settings-panel-extensions' && forward === 'Installed', 'extension-jump-tab')
+  requireThat((await readFile(settings)).equals(before), 'extension-jump-disk')
+  await click('#settings-tab-general')
+  await wait('extension-jump-anchor', `${query('#settings-tab-general')}.getAttribute('aria-selected') === 'true' &&
+    !${query(panel)} && ${visible('#completed-answers-expand-fill')}`)
+  record('extension-jump-verified')
+  return { anchor, forward, inventoryError, settingsBytesUnchanged: true }
 }
 
 async function preferences(withFonts = false) {
@@ -414,6 +476,7 @@ async function preferences(withFonts = false) {
   await click('.topbar-settings')
   await click('#settings-tab-general')
   await wait('initial-option', `${visible(toggle)} && !${query(toggle)}.checked`)
+  const jump = env.SCENARIO === 'Settings' ? await extensionJump() : null
   if (withFonts) {
     const baselineDisk = await until('initial-option', canonicalFontsOnDisk)
     await wait('initial-option', `${query(saveButton)}.disabled`)
@@ -471,7 +534,7 @@ async function preferences(withFonts = false) {
   await capture('settings-restarted')
   await host.key('Escape')
   await wait('settings-closed', `!${query('.workspace-settings')}`)
-  return { restarted: true, completedAnswersExpandFill: true,
+  return { restarted: true, completedAnswersExpandFill: true, ...(jump ? { extensionJump: jump } : {}),
     ...(withFonts ? { saveClicks, closedWithoutDiscard, fonts: fontProof } : {}) }
 }
 
