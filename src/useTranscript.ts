@@ -38,6 +38,8 @@ export interface TranscriptState {
   refreshTranscript: (session?: SessionSummary) => Promise<void>
   transcriptInitialSourceMode: boolean
   transcriptSearchWorkspacePath: string | null
+  transcriptDialogueLineage: symbol | null
+  ownsDialogueLineage: (lineage: symbol) => boolean
   transcriptDialogueTarget: ProjectDialogueTarget | null
   transcriptInitialPosition: "start" | "end"
   visibleEntries: SessionTranscript["entries"]
@@ -47,6 +49,7 @@ export interface TranscriptState {
     query: string,
     anchor: ProjectDialogueAnchor,
     workspacePath?: string,
+    lineage?: symbol,
   ) => Promise<void>
   loadTranscriptBookmark: (session: SessionSummary, bookmark: TranscriptBookmark) => Promise<void>
   loadProjectShortcut: (
@@ -106,6 +109,16 @@ export function useTranscript(language: Lang): TranscriptState {
     null,
   )
   const scopedDialogueMatch = useRef<{ query: string; anchor: ProjectDialogueAnchor } | null>(null)
+  const dialogueLineageRef = useRef<symbol | null>(null)
+  const [transcriptDialogueLineage, setTranscriptDialogueLineage] = useState<symbol | null>(null)
+  const changeDialogueLineage = useCallback((lineage: symbol | null) => {
+    dialogueLineageRef.current = lineage
+    setTranscriptDialogueLineage(lineage)
+  }, [])
+  const ownsDialogueLineage = useCallback(
+    (lineage: symbol) => dialogueLineageRef.current === lineage,
+    [],
+  )
   const [transcriptInitialPosition, setTranscriptInitialPosition] = useState<"start" | "end">(
     "start",
   )
@@ -123,12 +136,20 @@ export function useTranscript(language: Lang): TranscriptState {
       session?: SessionSummary,
       restricted = false,
       refresh = false,
-      dialogueMatch?: { query: string; anchor: ProjectDialogueAnchor; workspacePath?: string },
+      dialogueMatch?: {
+        query: string
+        anchor: ProjectDialogueAnchor
+        workspacePath?: string
+        lineage?: symbol
+      },
       bookmark?: TranscriptBookmark,
       jumpToBookmark = true,
       fromShortcut?: ShortcutPurpose,
     ) => {
       const initialDialogueQuery = dialogueMatch?.query
+      // A reader's return lineage survives its own filter and same-path refresh, not a new load.
+      if (!refresh || sessionPathRef.current !== path)
+        changeDialogueLineage(dialogueMatch?.lineage ?? null)
       setTranscriptDialogueTarget(null)
       const requestId = ++requestRef.current
       const shortcut = fromShortcut ? session : undefined
@@ -301,7 +322,7 @@ export function useTranscript(language: Lang): TranscriptState {
         }
       }
     },
-    [changeMode, language],
+    [changeDialogueLineage, changeMode, language],
   )
 
   const loadTranscript = useCallback(
@@ -315,7 +336,8 @@ export function useTranscript(language: Lang): TranscriptState {
       query: string,
       anchor: ProjectDialogueAnchor,
       workspacePath?: string,
-    ) => load(session.filePath, session, false, false, { query, anchor, workspacePath }),
+      lineage?: symbol,
+    ) => load(session.filePath, session, false, false, { query, anchor, workspacePath, lineage }),
     [load],
   )
 
@@ -344,6 +366,7 @@ export function useTranscript(language: Lang): TranscriptState {
 
   const loadScoped = useCallback(
     async (session: SessionSummary, mode: TranscriptMode) => {
+      changeDialogueLineage(null)
       const requestId = ++requestRef.current
       setTranscript(null)
       setTranscriptError(null)
@@ -376,7 +399,7 @@ export function useTranscript(language: Lang): TranscriptState {
         if (requestRef.current === requestId) setTranscriptLoading(false)
       }
     },
-    [changeMode, language],
+    [changeDialogueLineage, changeMode, language],
   )
 
   const refreshTranscript = useCallback(
@@ -416,6 +439,7 @@ export function useTranscript(language: Lang): TranscriptState {
 
   const closeTranscript = useCallback(() => {
     requestRef.current += 1
+    changeDialogueLineage(null)
     sessionPathRef.current = null
     branchSourceRef.current = null
     setBookmarkIntent(undefined)
@@ -438,7 +462,7 @@ export function useTranscript(language: Lang): TranscriptState {
     setTranscriptSearch("")
     changeMode("all")
     setTranscriptInitialPosition("start")
-  }, [changeMode])
+  }, [changeDialogueLineage, changeMode])
 
   const prepareCloseCurrentTranscript = useCallback(() => {
     const request = requestRef.current
@@ -497,6 +521,8 @@ export function useTranscript(language: Lang): TranscriptState {
     otherProjectRead,
     transcriptInitialSourceMode,
     transcriptSearchWorkspacePath,
+    transcriptDialogueLineage,
+    ownsDialogueLineage,
     transcriptDialogueTarget,
     visibleEntries,
     loadTranscript,

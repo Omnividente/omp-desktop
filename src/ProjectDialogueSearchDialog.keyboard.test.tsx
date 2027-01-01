@@ -107,7 +107,18 @@ it("moves focus through search results without reopening search or handling modi
     key("ArrowDown")
     key("ArrowDown")
     act(() => second.click())
-    expect(onRead).toHaveBeenCalledExactlyOnceWith(workspace, sessions[1], "fixture", anchor)
+    expect(onRead).toHaveBeenCalledExactlyOnceWith(
+      workspace,
+      sessions[1],
+      "fixture",
+      anchor,
+      expect.objectContaining({
+        query: "fixture",
+        date: "",
+        scope: null,
+        hit: { workspace, session: sessions[1], anchor },
+      }),
+    )
     expect(searchProjectDialogue).toHaveBeenCalledTimes(1)
     expect(onClose).not.toHaveBeenCalled()
   } finally {
