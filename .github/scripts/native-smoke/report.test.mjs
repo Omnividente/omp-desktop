@@ -7,6 +7,7 @@ import { beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, final
 import { regions, manualRegions, geometry, measuredScenes, prepareMarkdown, validScene } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
+import { windowsFocusSetupExpression, finishWindowsFocusSetup } from './monitor-swap.mjs'
 
 function chunk(name, bytes) {
   const data = Buffer.alloc(12 + bytes.length)
@@ -104,7 +105,9 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
       result.screenshots.push(image)
       save(join(evidence, image), image === compactName + '.png' ? compactPng : png)
     }
-    result.scenarios[name] = { status: 'passed', ...observed[name],
+    result.scenarios[name] = { status: 'passed',
+      ...(name === 'TerminalMonitorSwap' ? { focusSetup: platform === 'Windows' ? 'programmatic-webview-focus' : 'trusted-caption-tab' } : {}),
+      ...observed[name],
       ...(requested === 'ArchiveEnter' && name === 'Sessions' ? { trustedEnters: 4, emptyNoOp: true, noMatchNoOp: true, ambiguousNoOp: true, exactReaderPath: true } : {}),
       ...(requested === 'ArchiveEnter' && name === 'Resume' ? { queryPreserved: true, interactiveEntriesBeforeResume: 0, interactiveEntriesAfterResume: 1 } : {}),
       ...(requested === 'Markdown' && name === 'Markdown' ? { focusRetained: true } : {}),
@@ -685,7 +688,7 @@ test('native diagnostics finalizer retains sanitized primary detail and valid pr
 
 test('monitor swap rejects missing or contaminated evidence on both platforms', t => {
   for (const os of ['Linux', 'Windows']) {
-    for (const field of [...Object.keys(observed.TerminalMonitorSwap), 'private']) {
+    for (const field of [...Object.keys(observed.TerminalMonitorSwap), 'focusSetup', 'private']) {
       const { result, path, finish } = fixture(t, 'TerminalMonitorSwap', os)
       result.scenarios.TerminalMonitorSwap[field] = field === 'private' ? 'private' : undefined
       save(path, result)
@@ -778,4 +781,102 @@ test('compact split geometry requires long title ellipsis and full status/action
     ({doc})=>{doc.elementFromPoint=()=>null},
     ({selectors,status})=>{selectors[manualRegions[compactName][0]].push(status)},
   ]) assert.equal(run(edit),false)
+})
+
+test('monitor focus setup receipt is exact and platform-bound', t => {
+  for (const [platform, expected, other] of [
+    ['Windows','programmatic-webview-focus','trusted-caption-tab'],
+    ['Linux','trusted-caption-tab','programmatic-webview-focus'],
+  ]) {
+    const good = fixture(t,'TerminalMonitorSwap',platform)
+    assert.equal(good.finish().final.scenarios.TerminalMonitorSwap.focusSetup,expected)
+    for (const invalid of [other, true, [expected], {mode:expected}, 'private']) {
+      const bad = fixture(t,'TerminalMonitorSwap',platform)
+      bad.result.scenarios.TerminalMonitorSwap.focusSetup = invalid
+      save(bad.path,bad.result)
+      assert.deepEqual(bad.finish().final.scenarios,{TerminalMonitorSwap:{status:'failed'}})
+    }
+  }
+})
+
+// Pure predicate test; a mocked focus method is not WebView2 or native key evidence.
+function focusSetupFixture(from=1,to=2) {
+  const a={className:'terminal-pane is-active',isConnected:true}, p={className:'terminal-pane is-monitor',isConnected:true}
+  const label='Work here, monitor '+(from===1?'activealpha'+'a'.repeat(69):'w'.repeat(80))
+  const selector='.terminal-pane.is-monitor .terminal-monitor-caption > button.terminal-monitor-swap'
+  const state={documentFocused:true,focusCalls:0,rect:{left:100,top:50,right:170,bottom:74,width:70,height:24},pending:[],disconnected:false}
+  class HTMLButtonElement {
+    isConnected=true; title=label; textContent='Work here'; label=label; disabled=false; blocked=false
+    closest(css){return css==='.terminal-pane'?p:this.blocked?{}:null}
+    matches(){return this.disabled}
+    getAttribute(){return this.label}
+    getBoundingClientRect(){return state.rect}
+    getClientRects(){return [state.rect]}
+    contains(target){return target===this}
+    focus(options){state.focusCalls++;assert.equal(options.preventScroll,true);assert.equal(Object.keys(options).length,1);doc.activeElement=this}
+  }
+  const b=new HTMLButtonElement()
+  const lookup={
+    [selector]:[b],'.terminal-pane.is-active':[a],'.terminal-pane.is-monitor':[p],
+    [`.terminal-stack > .terminal-pane:nth-child(${from})`]:[a],
+    [`.terminal-stack > .terminal-pane:nth-child(${to})`]:[p],
+  }
+  const doc={hasFocus:()=>state.documentFocused,activeElement:null,
+    querySelector:css=>lookup[css]?.[0],querySelectorAll:css=>lookup[css]??[],elementFromPoint:()=>b}
+  const rows=[];rows[from-1]=[a];rows[to-1]=[p]
+  const window={__ompSmokeMonitorNodes:rows}
+  const style={display:'block',visibility:'visible',opacity:'1'}
+  class MutationObserver {
+    constructor(callback){state.callback=callback}
+    observe(){}
+    takeRecords(){return state.pending}
+    disconnect(){state.disconnected=true}
+  }
+  const env={document:doc,window,HTMLButtonElement,MutationObserver,innerWidth:1000,innerHeight:800,getComputedStyle:()=>style}
+  return {a,p,b,doc,lookup,selector,state,style,
+    start:()=>runInNewContext(windowsFocusSetupExpression(from,to),env),
+    finish:()=>runInNewContext(finishWindowsFocusSetup,env)}
+}
+
+test('Windows setup focuses only the exact visible button, once, and requires unchanged role and focus', () => {
+  for (const [from,to] of [[1,2],[2,1]]) {
+    const f=focusSetupFixture(from,to)
+    assert.equal(f.start(),true);assert.equal(f.state.focusCalls,1);assert.equal(f.doc.activeElement,f.b)
+    assert.equal(f.start(),false);assert.equal(f.state.focusCalls,1)
+    assert.equal(f.finish(),true);assert.equal(f.state.disconnected,true);assert.equal(f.finish(),false)
+  }
+  for(const edit of [
+    ({state})=>{state.documentFocused=false},
+    ({b})=>{b.isConnected=false},
+    ({b})=>{b.disabled=true},
+    ({b})=>{b.blocked=true},
+    ({b})=>{b.label='wrong'},
+    ({b})=>{b.title='wrong'},
+    ({b})=>{b.textContent='wrong'},
+    ({a})=>{a.className='terminal-pane is-active is-monitor'},
+    ({p})=>{p.isConnected=false},
+    ({lookup,selector,b})=>{lookup[selector].push(b)},
+    ({lookup,a})=>{lookup['.terminal-pane.is-active'].push(a)},
+    ({lookup,p})=>{lookup['.terminal-stack > .terminal-pane:nth-child(1)']=[p]},
+    ({state})=>{state.rect.left=-1},
+    ({style})=>{style.opacity='0'},
+    ({style})=>{style.visibility='hidden'},
+    ({doc})=>{doc.elementFromPoint=()=>null},
+  ]) {
+    const f=focusSetupFixture();edit(f);assert.equal(f.start(),false);assert.equal(f.state.focusCalls,0)
+  }
+  for (const throws of [false,true]) {
+    const noFocus=focusSetupFixture();noFocus.b.focus=()=>{noFocus.state.focusCalls++;if(throws) throw Error('focus')}
+    assert.equal(noFocus.start(),false);assert.equal(noFocus.state.focusCalls,1);assert.equal(noFocus.state.disconnected,true)
+  }
+  for(const edit of [
+    ({doc})=>{doc.activeElement=null},
+    ({state})=>{state.documentFocused=false},
+    ({p})=>{p.className='terminal-pane'},
+    ({a,state})=>{state.pending.push({target:a,oldValue:'terminal-pane'})}, // transient lost role, restored now
+    ({b})=>{b.isConnected=false},
+  ]) {
+    const f=focusSetupFixture();assert.equal(f.start(),true);edit(f)
+    assert.equal(f.finish(),false);assert.equal(f.state.disconnected,true);assert.equal(f.state.focusCalls,1)
+  }
 })
