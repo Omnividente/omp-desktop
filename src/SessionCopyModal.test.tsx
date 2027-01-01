@@ -157,24 +157,21 @@ describe("Session copy confirmation", () => {
   it.each([
     {
       language: "ru",
-      help:
-        "Копия сохраняется в истории сессий выбранного проекта, а не в его рабочей папке. Соседняя папка артефактов сессии тоже копируется, если она есть. Для медиафайлов из общего хранилища OMP сохраняются только ссылки, а не сами файлы. Ссылки работают, только если файлы есть в хранилище, которое использует OMP. Оригинал не изменится. Сессия не запустится автоматически.",
+      help: "Копия сохраняется в истории сессий выбранного проекта, а не в его рабочей папке. Соседняя папка артефактов сессии тоже копируется, если она есть. Для медиафайлов из общего хранилища OMP сохраняются только ссылки, а не сами файлы. Ссылки работают, только если файлы есть в хранилище, которое использует OMP. Оригинал не изменится. Сессия не запустится автоматически.",
       target: "Целевой проект",
       chooseLabel: "Выбрать папку проекта",
       confirmLabel: "Создать копию",
     },
     {
       language: "en",
-      help:
-        "The copy goes into the selected project's session history, not its working folder. The session's adjacent artifact folder is copied if present. For media in OMP's shared store, the copy keeps the references, not the files. The references work only if the files are in the store OMP uses. The original stays unchanged. No session starts automatically.",
+      help: "The copy goes into the selected project's session history, not its working folder. The session's adjacent artifact folder is copied if present. For media in OMP's shared store, the copy keeps the references, not the files. The references work only if the files are in the store OMP uses. The original stays unchanged. No session starts automatically.",
       target: "Target project",
       chooseLabel: "Choose project folder",
       confirmLabel: "Create copy",
     },
     {
       language: "zh",
-      help:
-        "副本保存在所选项目的会话历史中，而不是项目的工作文件夹中。如果会话文件旁有对应的产物文件夹，也会一并复制。对于 OMP 共享存储中的媒体，只保留引用，不复制文件。只有 OMP 使用的存储中有相应文件时，才能通过引用打开媒体。原会话保持不变，也不会自动启动任何会话。",
+      help: "副本保存在所选项目的会话历史中，而不是项目的工作文件夹中。如果会话文件旁有对应的产物文件夹，也会一并复制。对于 OMP 共享存储中的媒体，只保留引用，不复制文件。只有 OMP 使用的存储中有相应文件时，才能通过引用打开媒体。原会话保持不变，也不会自动启动任何会话。",
       target: "目标项目",
       chooseLabel: "选择项目文件夹",
       confirmLabel: "创建副本",
