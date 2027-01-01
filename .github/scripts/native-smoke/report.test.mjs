@@ -32,6 +32,7 @@ const compactPng = Buffer.concat([header, chunk('IHDR',compactHeader),
 const sampleHelp = 'A public synthetic warning.'
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 const plans = {
+  ContinuedResponse: ['ContinuedResponse'],
   TerminalMonitorSwap: ['TerminalMonitorSwap'],
   ProviderSettings: ['ProviderSettings'],
   SessionCopy: ['SessionCopy'],
@@ -40,6 +41,8 @@ const plans = {
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
+  ContinuedResponse: { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
+    finalSuffixWithoutOutcome: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   TerminalMonitorSwap: { interactiveReceiverStarts: 2, stableReceiverIdPidPairs: 2, stablePaneHostTrees: 2, calibratedRawPtys: 2, trustedRepeatEnter: true,
     trustedRepeatSpace: true, retargetedRepeatCancelled: true, freshKeysAfterCancel: true, compactLongCaption: true, distinctTitles: true, trustedPointerSwaps: 2, oneSwapPerRelease: true, previewInert: true, exactInputBoth: true,
     ordinarySelectionPreserved: true, gracefulReceiverExits: 2 },
@@ -66,7 +69,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -89,6 +92,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
+    if (requested === 'ContinuedResponse') steps.push(...['continued-control','continued-partial','continued-final','continued-source'].map(step => ({ step })))
     if (requested === 'ArchiveEnter') {
       if (name === 'Sessions') steps.push({ step: 'archive-unique-enter' }, { step: 'archive-reader' })
       else steps.push({ step: 'archive-before-resume' }, { step: 'archive-resume-control' })
@@ -153,6 +157,32 @@ for (const [mode, names] of Object.entries(plans)) {
     assert.equal(completeScenarios(result, steps), false)
   })
 }
+
+test('ContinuedResponse is manual only and binds all controls, outcomes and capture', t => {
+  const valid = fixture(t, 'ContinuedResponse', 'Windows')
+  assert.equal(valid.finish().final.status, 'passed')
+  for (const requested of Object.keys(plans).filter(name => name !== 'ContinuedResponse')) {
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'ContinuedResponse'), /scenario-contract/)
+  }
+  for (const step of ['continued-control','continued-partial','continued-final','continued-source']) {
+    const item = valid.steps.find(row => row.step === step)
+    const without = valid.steps.filter(row => row !== item)
+    for (const trace of [without, [item, ...without], [item, ...valid.steps]]) {
+      assert.equal(completeScenarios(valid.result, trace), false)
+    }
+  }
+  for (const field of [...Object.keys(observed.ContinuedResponse), 'extra']) {
+    const { result, path, finish } = fixture(t, 'ContinuedResponse')
+    result.scenarios.ContinuedResponse[field] = field === 'extra' ? 'private' : false
+    save(path, result)
+    assert.deepEqual(finish().final.scenarios.ContinuedResponse, { status: 'failed' })
+  }
+  const interrupted = fixture(t, 'ContinuedResponse')
+  assert.deepEqual(interrupted.finish('failure').final.scenarios.ContinuedResponse, { status: 'failed' })
+  const noImage = fixture(t, 'ContinuedResponse')
+  rmSync(join(noImage.evidence, 'continued-response.png'))
+  assert.deepEqual(noImage.finish().final.scenarios.ContinuedResponse, { status: 'failed' })
+})
 
 test('explicit ArchiveEnter binds the exact read/no-op and separately observed Resume receipts', t => {
   for (const [name, field, invalid] of [

@@ -43,7 +43,7 @@ const result = {
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName, copyFixture
+let current, host, settings, appEnv, sessionName, copyFixture, continuedBytes
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -110,6 +110,8 @@ async function seed() {
     appEnv.NATIVE_FIXTURE_PARENT = temp
   }
   const copyRoute = env.SCENARIO === 'SessionCopy'
+  const continuedRoute = env.SCENARIO === 'ContinuedResponse'
+  if (continuedRoute) requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
   // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
   if (env.SCENARIO === 'ArchiveEnter') {
     requireThat(!local, 'hosted-only')
@@ -143,6 +145,26 @@ async function seed() {
     ]
     const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
     if (title === 'Cobalt report') sessionName = name
+    if (continuedRoute && name === sessionName) {
+      rows[1].message.content = [{ type: 'text', text: 'First question.' }]
+      // Match the upstream durable mark: both error turns retain committed text
+      // and the same error detail; only the resumed turn carries retryRecovery.
+      const error = 'Synthetic transport interruption'
+      const assistant = (text, stopReason, fields = {}) => ({ role: 'assistant',
+        content: [{ type: 'text', text }], provider: 'openai-codex', api: 'openai-codex-responses',
+        model: 'offline-fixture', stopReason, ...fields })
+      for (const [index, message] of [
+        assistant('Genuine failed reply.', 'error', { errorMessage: error }),
+        { role: 'user', content: [{ type: 'text', text: 'Second question.' }] },
+        assistant('Recovered partial reply.', 'error', { errorMessage: error,
+          retryRecovery: { kind: 'auto-retry', status: 'continued', attempt: 1 } }),
+        assistant('Final completed suffix.', 'stop'),
+      ].entries()) {
+        const at = Date.parse(timestamp) + index + 1
+        rows.push({ type: 'message', id: 'a546000' + (index + 2), parentId: rows.at(-1).id,
+          timestamp: new Date(at).toISOString(), message: { ...message, timestamp: at } })
+      }
+    }
     if (copyRoute && name === sessionName) {
       rows[1].message.content.push({ type: 'image', mimeType: 'image/png', data: copyFixture.ref })
       const adjacent = name.slice(0, -6)
@@ -155,6 +177,7 @@ async function seed() {
     const bytes = Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + '\n')
     await writeFile(file(`sessions/${name}`), bytes, { flag: 'wx' })
     if (copyRoute) copyFixture.sources.set(name, bytes)
+    if (continuedRoute && name === sessionName) continuedBytes = bytes
   }
 }
 
@@ -426,6 +449,53 @@ async function sessionCopy() {
   return { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help }
+}
+
+async function continuedResponse() {
+  await click(search)
+  await host.text('cobalt')
+  await wait('filtered-session', `${query(search)}.value === 'cobalt' && ${visible(target)} && !${query(other)} && ${count('.session-select')} === 1`)
+  await click('.session-item .session-transcript')
+  const panel = '.transcript-panel'
+  const exactReader = `${count(panel)} === 1 && ${query('#transcript-title')}?.textContent === 'Cobalt report' &&
+    ${query('.transcript-header small')}?.getAttribute('title') === ${JSON.stringify(file('sessions/' + sessionName))} &&
+    !${query('.terminal-tab')}`
+  const dialogue = '.transcript-filter[aria-label="History contents"] button:first-child'
+  const rendered = '.transcript-filter[aria-label="Message display"] button:first-child'
+  await wait('continued-reader', `${exactReader} && ${visible(dialogue)} && ${visible(rendered)}`)
+  for (const mode of [dialogue, rendered]) {
+    if (await host.evaluate(`${query(mode)}.getAttribute('aria-pressed') === 'false'`)) await click(mode)
+    await wait('continued-reader', `${query(mode)}.getAttribute('aria-pressed') === 'true'`)
+  }
+  // Inspect three distinct rendered assistant rows, not a joined transcript or
+  // a generic lack of errors. The positive error control must pass first.
+  const rowMatches = (text, hasError) => `(() => {
+    const rows = [...document.querySelectorAll('.transcript-panel article.transcript-entry[data-role="assistant"]')]
+      .filter(row => row.querySelector('.markdown-content')?.innerText.trim() === ${JSON.stringify(text)})
+    if (rows.length !== 1 || rows[0].getClientRects().length === 0) return false
+    const badges = [...rows[0].querySelectorAll('.saved-answer-outcome')]
+    return ${hasError}
+      ? badges.length === 1 && badges[0].getAttribute('role') === 'note' &&
+        badges[0].getAttribute('aria-label') === 'Reply ended with an error' &&
+        badges[0].innerText.trim() === 'Reply ended with an error' && badges[0].getClientRects().length > 0
+      : badges.length === 0
+  })()`
+  const genuine = rowMatches('Genuine failed reply.', true)
+  const partial = rowMatches('Recovered partial reply.', false)
+  const suffix = rowMatches('Final completed suffix.', false)
+  await wait('continued-control', `${exactReader} && ${genuine}`)
+  record('continued-control')
+  await wait('continued-partial', `${exactReader} && ${genuine} && ${partial}`)
+  record('continued-partial')
+  await wait('continued-final', `${exactReader} && ${genuine} && ${partial} && ${suffix}`)
+  record('continued-final')
+  await capture('continued-response')
+  await click('.transcript-header-actions .icon-button[title="Close"]')
+  await wait('history-closed', `!${query(panel)} && !${query('.terminal-tab')}`)
+  requireThat(continuedBytes && readEvidence(file('sessions/' + sessionName), continuedBytes.length)?.equals(continuedBytes), 'continued-source')
+  record('continued-source')
+  return { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
+    finalSuffixWithoutOutcome: true, sessionBytesUnchanged: true, terminalTabAbsent: true }
 }
 
 async function markdown() {
@@ -705,7 +775,7 @@ try {
   record('launch')
   await open()
   // Match the final English viewport of layout() for a targeted Markdown capture.
-  if (env.SCENARIO === 'Markdown') await host.resize(1400, 880)
+  if (['Markdown', 'ContinuedResponse'].includes(env.SCENARIO)) await host.resize(1400, 880)
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown') || env.SCENARIO === 'ArchiveEnter') {
     await run('Sessions', sessions)
@@ -722,6 +792,7 @@ try {
     }
   }
   if (selected('Settings')) await run('Settings', preferences)
+  if (env.SCENARIO === 'ContinuedResponse') await run('ContinuedResponse', continuedResponse)
   if (env.SCENARIO === 'SessionCopy') await run('SessionCopy', sessionCopy)
   if (env.SCENARIO === 'SettingsFonts') await run('SettingsFonts', () => preferences(true))
   if (env.SCENARIO === 'ProviderSettings') await run('ProviderSettings', async () => {
