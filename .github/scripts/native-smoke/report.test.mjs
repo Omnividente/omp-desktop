@@ -26,7 +26,7 @@ const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'cop
 const plans = {
   SessionCopy: ['SessionCopy'],
   all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
-  Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
+  Sessions: ['Sessions', 'Resume'], ArchiveEnter: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
@@ -72,6 +72,10 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
+    if (requested === 'ArchiveEnter') {
+      if (name === 'Sessions') steps.push({ step: 'archive-unique-enter' }, { step: 'archive-reader' })
+      else steps.push({ step: 'archive-before-resume' }, { step: 'archive-resume-control' })
+    }
     if (requested === 'Settings') steps.push({ step: 'extension-jump-verified' })
     if (requested === 'Markdown' && name === 'Markdown') steps.push({ step: 'markdown-focus-verified' })
     if (name === 'SessionCopy') steps.push(...copySteps.map(step => ({ step })))
@@ -83,6 +87,8 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
       save(join(evidence, image), png)
     }
     result.scenarios[name] = { status: 'passed', ...observed[name],
+      ...(requested === 'ArchiveEnter' && name === 'Sessions' ? { trustedEnters: 4, emptyNoOp: true, noMatchNoOp: true, ambiguousNoOp: true, exactReaderPath: true } : {}),
+      ...(requested === 'ArchiveEnter' && name === 'Resume' ? { queryPreserved: true, interactiveEntriesBeforeResume: 0, interactiveEntriesAfterResume: 1 } : {}),
       ...(requested === 'Markdown' && name === 'Markdown' ? { focusRetained: true } : {}),
       ...(requested === 'Settings' ? { extensionJump: { anchor: 'settings-panel-extensions', forward: 'Installed', inventoryError: true, settingsBytesUnchanged: true } } : {}) }
     steps.push({ step: name + '-passed', elapsedMs: steps.length })
@@ -126,6 +132,46 @@ for (const [mode, names] of Object.entries(plans)) {
     assert.equal(completeScenarios(result, steps), false)
   })
 }
+
+test('explicit ArchiveEnter binds the exact read/no-op and separately observed Resume receipts', t => {
+  for (const [name, field, invalid] of [
+    ['Sessions', 'trustedEnters', '4'], ['Sessions', 'noMatchNoOp', false], ['Sessions', 'emptyNoOp', false], ['Sessions', 'ambiguousNoOp', 1],
+    ['Sessions', 'exactReaderPath', undefined], ['Sessions', 'extra', 'private'],
+    ['Resume', 'queryPreserved', false], ['Resume', 'interactiveEntriesBeforeResume', 1],
+    ['Resume', 'interactiveEntriesAfterResume', 2], ['Resume', 'interactiveEntriesAfterResume', '1'],
+  ]) {
+    const { path, result, finish } = fixture(t, 'ArchiveEnter')
+    result.scenarios[name][field] = invalid
+    save(path, result)
+    const { final } = finish()
+    assert.equal(final.status, 'failed')
+    assert.deepEqual(final.scenarios, { Sessions: { status: 'failed' }, Resume: { status: 'failed' } })
+  }
+  const { result, steps, finish } = fixture(t, 'ArchiveEnter', 'Windows')
+  assert.deepEqual(finish(), { final: result, trace: steps })
+  for (const step of ['archive-unique-enter', 'archive-reader', 'archive-before-resume', 'archive-resume-control']) {
+    const marker = steps.find(row => row.step === step)
+    const without = steps.filter(row => row !== marker)
+    for (const trace of [without, [marker, ...without], [marker, ...steps]]) assert.equal(completeScenarios(result, trace), false)
+  }
+  assert.deepEqual(finish('failure').final.scenarios, { Sessions: { status: 'failed' }, Resume: { status: 'failed' } })
+})
+
+test('manual Sessions and default all retain their previous receipts, route and helpers', t => {
+  for (const requested of ['Sessions', 'all', 'Markdown']) {
+    const { result, steps, finish } = fixture(t, requested)
+    assert.deepEqual(result.scenarios.Sessions, { status: 'passed', ...observed.Sessions })
+    if (requested !== 'Markdown') assert.deepEqual(result.scenarios.Resume, { status: 'passed', ...observed.Resume })
+    assert.deepEqual(finish(), { final: result, trace: steps })
+    assert.equal(steps.some(row => row.step.startsWith('archive-')), false)
+    const injected = [...steps.slice(0, -1), { step: 'archive-reader' }, steps.at(-1)]
+    assert.equal(completeScenarios(result, injected), false)
+  }
+  const { path, result, finish } = fixture(t, 'Sessions')
+  result.scenarios.Sessions.trustedEnters = 4
+  save(path, result)
+  assert.equal(finish().final.status, 'failed')
+})
 
 test('explicit Markdown requires fresh keyboard copy focus evidence after the existing route', t => {
   for (const mutate of [item => { delete item.focusRetained }, item => { item.focusRetained = false },

@@ -11,7 +11,7 @@ import { regions, measuredScenes, validFrame, validScene } from './visual/region
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
 const scenarioNames = [...all, 'SettingsFonts', 'SessionCopy']
 const plans = { all, SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
-  Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
+  ArchiveEnter: ['Sessions', 'Resume'], Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
   Navigation: ['Navigation'], Terminal: ['Terminal'] }
 
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
@@ -44,6 +44,13 @@ export function beginScenario(result, name) {
 export function completeScenarios({ requested, scenarios }, steps) {
   if (typeof requested !== 'string' || !Object.hasOwn(plans, requested) || !scenarios || typeof scenarios !== 'object' || Array.isArray(scenarios)) return false
   const expected = plans[requested]
+  if (requested === 'ArchiveEnter') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture', 'launch', 'Sessions', 'archive-unique-enter', 'archive-reader', 'Sessions-passed',
+      'Resume', 'archive-before-resume', 'archive-resume-control', 'Resume-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), expected) && expected.every(name => scenarios[name]?.status === 'passed')
+  }
   if (requested === 'Markdown') {
     const route = steps.map(row => row?.step)
     if (route.at(-1) === 'complete') route.pop()
@@ -101,6 +108,7 @@ const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-inval
   scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
   nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
   extension-jump-search extension-jump-anchor extension-jump-tab extension-jump-disk extension-jump-verified copy-focus markdown-focus-verified extension-jump-list
+  archive-key archive-noop archive-unique-enter archive-reader archive-return archive-before-resume archive-actor archive-resume-control
   opened-history markdown-structure markdown-visibility dom-code copy-confirmed clipboard-read clipboard-code initial-option option-changed
   save-acknowledged option-persisted process-reused option-after-restart settings-closed resume-target terminal-focus
   pty-receipt input-focused pty-routing successful-exit buffer-focus unicode-roundtrip duplicate-pty picker-shortcut
@@ -160,6 +168,10 @@ const observations = {
 }
 
 function expectedObservation(name, requested) {
+  if (requested === 'ArchiveEnter' && name === 'Sessions') return { ...observations.Sessions,
+    trustedEnters: 4, emptyNoOp: true, noMatchNoOp: true, ambiguousNoOp: true, exactReaderPath: true }
+  if (requested === 'ArchiveEnter' && name === 'Resume') return { ...observations.Resume,
+    queryPreserved: true, interactiveEntriesBeforeResume: 0, interactiveEntriesAfterResume: 1 }
   if (name === 'Markdown' && requested === 'Markdown') return { ...observations.Markdown, focusRetained: true }
   return name === 'Settings' && requested === 'Settings'
     ? { ...observations.Settings, extensionJump: { anchor: 'settings-panel-extensions', forward: 'Installed', inventoryError: true, settingsBytesUnchanged: true } }
@@ -181,7 +193,8 @@ function cleanScenarios(raw, requested, help) {
       scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
       continue
     }
-    if (name === 'SettingsFonts' || (name === requested && ['Settings', 'Markdown'].includes(name))) {
+    if (name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
+      (name === requested && ['Settings', 'Markdown'].includes(name))) {
       const expected = { status: 'passed', ...expectedObservation(name, requested) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
       continue
@@ -340,6 +353,9 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
   else if (!report.canonical || !completeEvidence(result, help) || !isDeepStrictEqual(raw, { ...result, status: 'passed' })) failure = 'result-invalid'
   if (failure) {
     // The opt-in receipt describes one completed route, never partial positive proof.
+    if (env.SCENARIO === 'ArchiveEnter') {
+      for (const name of plans.ArchiveEnter) if (result.scenarios[name]) result.scenarios[name] = { status: 'failed' }
+    }
     if (env.SCENARIO === 'Settings' && result.scenarios.Settings) result.scenarios.Settings = { status: 'failed' }
     if (env.SCENARIO === 'Markdown' && result.scenarios.Markdown) result.scenarios.Markdown = { status: 'failed' }
     if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }

@@ -98,6 +98,11 @@ async function seed() {
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
   const copyRoute = env.SCENARIO === 'SessionCopy'
+  // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
+  if (env.SCENARIO === 'ArchiveEnter') {
+    requireThat(!local, 'hosted-only')
+    appEnv.NATIVE_COPY_WITNESS = '1'
+  }
   if (copyRoute) {
     requireThat(!local, 'hosted-only')
     appEnv.NATIVE_COPY_WITNESS = '1'
@@ -233,15 +238,64 @@ async function layout() {
   return { sizes }
 }
 
+// Observe the native key on this input, without synthesizing events, cancelling it,
+// or moving focus. Two paints let synchronous React UI changes settle for the no-op cases.
+async function archiveEnter(value) {
+  requireThat(await host.evaluate(`(() => {
+    const input = ${query(search)}, root = document.documentElement
+    if (!document.hasFocus() || !input || document.activeElement !== input ||
+        input.value !== ${JSON.stringify(value)} || root.hasAttribute('data-native-archive-enter')) return false
+    input.addEventListener('keydown', event => {
+      if (event.isTrusted && event.target === input && event.key === 'Enter' && !event.repeat &&
+          !event.isComposing && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey)
+        requestAnimationFrame(() => requestAnimationFrame(() => root.setAttribute('data-native-archive-enter', 'seen')))
+    }, { once: true, capture: true, passive: true })
+    return true
+  })()`), 'archive-key')
+  await host.key('Enter')
+  await wait('archive-key', "document.documentElement.getAttribute('data-native-archive-enter') === 'seen'")
+  await host.evaluate("document.documentElement.removeAttribute('data-native-archive-enter')")
+}
+
+async function archiveControls() {
+  const both = `${visible(target)} && ${visible(other)} && ${count('.session-select')} === 2`
+  for (const value of ['', 'o', 'zzzz']) {
+    if (value) await host.text(value) // 'o' matches both titles, 'zzzz' neither title nor source/ID
+    const rows = value === 'zzzz' ? `${count('.session-select')} === 0` : both
+    const unchanged = `document.activeElement === ${query(search)} && ${query(search)}.value === ${JSON.stringify(value)} &&
+      ${rows} && !${query('.transcript-panel')} && !${query('.terminal-tab')}`
+    await wait('archive-noop', unchanged)
+    await archiveEnter(value)
+    requireThat(await host.evaluate(unchanged), 'archive-noop')
+    await missing(file('copy-actor'))
+    if (value) { // the ordinary Clear action restores search focus
+      await click('.project-sessions .search-box button')
+      await wait('archive-noop', `${query(search)}.value === '' && document.activeElement === ${query(search)}`)
+    }
+  }
+}
+
 async function sessions() {
+  const keyboard = env.SCENARIO === 'ArchiveEnter'
   await click(search)
+  if (keyboard) await archiveControls()
   await host.text('cobalt')
   await wait('filtered-session', `${query(search)}.value === 'cobalt' && ${visible(target)} && !${query(other)} && ${count('.session-select')} === 1`)
   await capture('sessions-filtered')
-  await click('.session-item .session-transcript')
+  if (keyboard) {
+    await archiveEnter('cobalt')
+    record('archive-unique-enter') // distinguishes a missing handler from failed native input on RED
+  } else await click('.session-item .session-transcript')
   await wait('opened-history', `${visible('.transcript-panel .transcript-entry')} && ${query('.transcript-entry')}.innerText.includes('Native report') && !${query('.terminal-tab')}`)
+  if (keyboard) {
+    await wait('archive-reader', `${count('.transcript-panel')} === 1 && ${query('#transcript-title')}?.textContent === 'Cobalt report' &&
+      ${query('.transcript-header small')}?.getAttribute('title') === ${JSON.stringify(file('sessions/' + sessionName))}`)
+    await missing(file('copy-actor'))
+    record('archive-reader')
+  }
   await capture('sessions-opened')
-  return { selection: 'Cobalt report', results: 1 }
+  return { selection: 'Cobalt report', results: 1, ...(keyboard ? { trustedEnters: 4, emptyNoOp: true, noMatchNoOp: true,
+    ambiguousNoOp: true, exactReaderPath: true } : {}) }
 }
 
 // Check only a bounded, known synthetic tree; no recursive walk of arbitrary
@@ -539,11 +593,25 @@ async function preferences(withFonts = false) {
 }
 
 async function resume() {
+  const keyboard = env.SCENARIO === 'ArchiveEnter'
+  if (keyboard) {
+    requireThat(await host.evaluate(`${query(search)}.value === 'cobalt' && ${count('.session-select')} === 1 &&
+      ${visible(target)} && !${query('.terminal-tab')} && !${query('.transcript-panel')}`), 'archive-return')
+    await missing(file('copy-actor'))
+    record('archive-before-resume')
+  }
   const name = await startTab(1, '.session-item .session-play[title="Resume session"]')
   requireThat(await readFile(file(`resumed-${name}`), 'utf8') === sessionName, 'resume-target')
   await send(name, 'alpha', 'alpha')
   await exit(name, 'alpha')
-  return { selection: 'Cobalt report', exactResumePath: true }
+  if (keyboard) {
+    await host.stop()
+    host = undefined
+    requireThat(readEvidence(file('copy-actor'), 1)?.equals(Buffer.from('P')), 'archive-actor')
+    record('archive-resume-control')
+  }
+  return { selection: 'Cobalt report', exactResumePath: true, ...(keyboard ? { queryPreserved: true,
+    interactiveEntriesBeforeResume: 0, interactiveEntriesAfterResume: 1 } : {}) }
 }
 
 async function startTab(index, selector = index === 1 ? '.new-session-button' : '.new-tab-button') {
@@ -627,12 +695,12 @@ try {
   // Match the final English viewport of layout() for a targeted Markdown capture.
   if (env.SCENARIO === 'Markdown') await host.resize(1400, 880)
   if (selected('Interface')) await run('Interface', layout)
-  if (selected('Sessions') || selected('Markdown')) {
+  if (selected('Sessions') || selected('Markdown') || env.SCENARIO === 'ArchiveEnter') {
     await run('Sessions', sessions)
     if (selected('Markdown')) await run('Markdown', markdown)
     await click('.transcript-header-actions .icon-button[title="Close"]')
     await wait('history-closed', `!${query('.transcript-panel')}`)
-    if (selected('Sessions')) {
+    if (selected('Sessions') || env.SCENARIO === 'ArchiveEnter') {
       await run('Resume', resume)
       if (selected('Settings')) {
         await host.stop()
