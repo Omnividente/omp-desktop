@@ -3807,7 +3807,62 @@ fn has_dialogue_content(content: Option<&Value>) -> bool {
     })
 }
 
-fn saved_answer_outcome(role: &str, message: &Value) -> Option<SavedAnswerOutcome> {
+/// A persisted partial turn the CLI explicitly continued, not a completed answer.
+pub(crate) fn is_continued_assistant_error(value: &Value) -> bool {
+    let message = &value["message"];
+    let recovery = &message["retryRecovery"];
+    if value["type"] != "message"
+        || message["role"] != "assistant"
+        || message["stopReason"] != "error"
+        || recovery["kind"] != "auto-retry"
+        || recovery["status"] != "continued"
+        || recovery["attempt"].as_u64().unwrap_or(0) == 0
+    {
+        return false;
+    }
+    let Some(blocks) = message["content"].as_array() else {
+        return false;
+    };
+    let mut has_text = false;
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("text") => {
+                let Some(text) = block["text"].as_str() else {
+                    return false;
+                };
+                // The CLI uses JavaScript /\S/, whose whitespace differs from Rust trim.
+                has_text |= text.chars().any(|c| {
+                    !matches!(
+                        c,
+                        '\u{0009}'..='\u{000d}'
+                            | ' '
+                            | '\u{00a0}'
+                            | '\u{1680}'
+                            | '\u{2000}'..='\u{200a}'
+                            | '\u{2028}'
+                            | '\u{2029}'
+                            | '\u{202f}'
+                            | '\u{205f}'
+                            | '\u{3000}'
+                            | '\u{feff}'
+                    )
+                });
+            }
+            Some("thinking") if block["thinking"].is_string() => {}
+            Some("redactedThinking") if block["data"].is_string() => {}
+            Some("fallback")
+                if block["from"]["model"].is_string() && block["to"]["model"].is_string() => {}
+            _ => return false,
+        }
+    }
+    has_text
+}
+
+fn saved_answer_outcome(
+    role: &str,
+    message: &Value,
+    continued: bool,
+) -> Option<SavedAnswerOutcome> {
     if !role.trim().eq_ignore_ascii_case("assistant") {
         return None;
     }
@@ -3815,7 +3870,7 @@ fn saved_answer_outcome(role: &str, message: &Value) -> Option<SavedAnswerOutcom
     if reason.eq_ignore_ascii_case("aborted") || reason.eq_ignore_ascii_case("cancelled") {
         Some(SavedAnswerOutcome::Interrupted)
     } else if reason.eq_ignore_ascii_case("error") {
-        Some(SavedAnswerOutcome::Error)
+        (!continued).then_some(SavedAnswerOutcome::Error)
     } else if reason.eq_ignore_ascii_case("length") {
         Some(SavedAnswerOutcome::Limit)
     } else {
@@ -4008,25 +4063,29 @@ fn transcript_entry_with_timing(
             ) {
                 dialogue_text.clear();
             }
-            if text.trim().is_empty() {
+            let continued = is_continued_assistant_error(value);
+            // A confirmed partial turn has CLI-visible text even when Rust trim considers
+            // that text empty (e.g. U+0085). Keep its actual text instead of an error stub.
+            if !continued && text.trim().is_empty() {
                 if let Some(error) = message.get("errorMessage").and_then(Value::as_str) {
                     text = format!("Ошибка: {error}");
                 }
             }
-            if text.trim().is_empty() {
+            if !continued && text.trim().is_empty() {
                 if !has_audio {
                     return None;
                 }
                 text.clear();
             }
-            let dialogue_text = (!dialogue_text.trim().is_empty()).then_some(dialogue_text);
+            let dialogue_text =
+                (continued || !dialogue_text.trim().is_empty()).then_some(dialogue_text);
             let category = if dialogue_text.is_some() {
                 TranscriptEntryCategory::Dialogue
             } else {
                 TranscriptEntryCategory::Service
             };
             Some(TranscriptEntry {
-                answer_outcome: saved_answer_outcome(&role, message),
+                answer_outcome: saved_answer_outcome(&role, message, continued),
                 id,
                 bookmarkable: false,
                 timestamp,
@@ -9708,6 +9767,34 @@ mod tests {
     }
 
     #[test]
+    fn reader_continued_respects_cli_whitespace() {
+        use serde_json::json;
+
+        let mut row = json!({"type":"message","id":"partial","message":{
+            "role":"assistant","stopReason":"error","errorMessage":"stream closed",
+            "retryRecovery":{"kind":"auto-retry","status":"continued","attempt":1},
+            "content":[{"type":"text","text":"\u{0085}"}]
+        }});
+        let entry = super::transcript_entry_from_value(&row, 0).unwrap();
+        assert_eq!(entry.text, "\u{0085}");
+        assert_eq!(entry.dialogue_text.as_deref(), Some("\u{0085}"));
+        assert_eq!(entry.category, TranscriptEntryCategory::Dialogue);
+        assert_eq!(entry.answer_outcome, None);
+        assert!(!super::is_completed_assistant_answer(&row));
+        for (marker, text) in [
+            ("continued", "\u{feff}"),
+            ("superseded", "\u{0085}"),
+            ("recovered", "\u{0085}"),
+        ] {
+            row["message"]["retryRecovery"]["status"] = json!(marker);
+            row["message"]["content"][0]["text"] = json!(text);
+            let entry = super::transcript_entry_from_value(&row, 0).unwrap();
+            assert_eq!(entry.answer_outcome, Some(super::SavedAnswerOutcome::Error));
+            assert!(!super::is_completed_assistant_answer(&row));
+        }
+    }
+
+    #[test]
     fn session_answers_filter_completed_assistant_messages_and_keep_warnings() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -9724,6 +9811,8 @@ mod tests {
         file.write_all(
             concat!(
                 r#"{"type":"session","id":"answers","cwd":"/tmp/project"}"#,
+                "\n",
+                r#"{"type":"message","id":"continued","message":{"role":"assistant","stopReason":"error","errorMessage":"websocket closed (1006)","retryRecovery":{"kind":"auto-retry","status":"continued","attempt":1},"content":[{"type":"text","text":"First half"}]}}"#,
                 "\n",
                 r##"{"type":"message","id":"final","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"# Answer\n\ncode"}]}}"##,
                 "\n",
@@ -9809,6 +9898,15 @@ mod tests {
             Some(super::SavedAnswerOutcome::Interrupted)
         );
         assert_eq!(outcome("error"), Some(super::SavedAnswerOutcome::Error));
+        let partial_index = all
+            .entries
+            .iter()
+            .position(|row| row.id == "continued")
+            .unwrap();
+        let partial = &all.entries[partial_index];
+        assert_eq!(partial.dialogue_text.as_deref(), Some("First half"));
+        assert_eq!(partial.answer_outcome, None);
+        assert_eq!(all.entries[partial_index + 1].id, "final");
         assert_eq!(outcome("legacy"), None);
         let unmarked = serde_json::to_value(&transcript.entries[0]).unwrap();
         assert!(unmarked.get("answerOutcome").is_none());
