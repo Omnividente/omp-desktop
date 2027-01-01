@@ -5172,18 +5172,15 @@ label.project-dialogue-workspace {
 }
 
 .terminal-monitor-caption {
-  display: flex;
+  display: grid;
   flex: none;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
   align-items: center;
-  gap: 7px;
+  column-gap: 7px;
   padding: 5px 10px;
   color: var(--chrome-text-soft, #7c857f);
   background: var(--chrome-surface-raised, #141714);
   font-size: 0.7rem;
-}
-
-.terminal-monitor-caption span {
-  flex: none;
 }
 
 .terminal-monitor-caption strong {
@@ -5192,6 +5189,27 @@ label.project-dialogue-workspace {
   color: var(--chrome-text, #dfe8dc);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.terminal-monitor-swap {
+  flex: none;
+  margin-inline-start: auto;
+  min-height: 24px;
+  padding: 2px 7px;
+  color: var(--chrome-accent-text);
+  background: var(--chrome-accent-wash);
+  border: 1px solid var(--chrome-accent-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.terminal-monitor-swap-status:not(.sr-only) {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+  color: var(--chrome-warning-text);
+  line-height: 1.35;
 }
 
 .terminal-pane.is-monitor .terminal-pane-console {

@@ -15536,6 +15536,59 @@ describe("App lifecycle serialization", () => {
     )
   })
 
+  it("split swap: focuses the existing preview, without launching, closing, or writing to either terminal", async () => {
+    await mountAndResume()
+    vi.mocked(api.startTerminal).mockResolvedValue({
+      ...started,
+      terminalId: "terminal-2",
+      processId: 102,
+    })
+    await act(async () => element<HTMLButtonElement>(".new-tab-button").click())
+    await act(async () => element<HTMLButtonElement>(".terminal-monitor-trigger").click())
+    await act(async () => element<HTMLButtonElement>(".terminal-tab-picker-result").click())
+    const button = () => element<HTMLButtonElement>(".terminal-monitor-caption > button")
+    const first = element<HTMLElement>(`[data-terminal-id="${started.terminalId}"]`)
+    const second = element<HTMLElement>('[data-terminal-id="terminal-2"]')
+    const before = Number(first.dataset.focusSequence)
+    expect(first.closest("[inert]")).not.toBeNull()
+    const pending = deferred<boolean>()
+    vi.mocked(confirm).mockReturnValueOnce(pending.promise)
+    await act(async () => element<HTMLButtonElement>(".terminal-tab.is-active .tab-close").click())
+    expect(button().disabled).toBe(true)
+    await act(async () => button().click())
+    expect(first.closest("[inert]")).not.toBeNull()
+    await act(async () => pending.resolve(false))
+    expect(button().disabled).toBe(false)
+    const beforeCommands = invokeMock.mock.calls.length
+    await act(async () => button().click())
+    expect(first.dataset.active).toBe("true")
+    expect(Number(first.dataset.focusSequence)).toBeGreaterThan(before)
+    expect(first.closest("[inert]")).toBeNull()
+    expect(second.closest(".terminal-pane.is-monitor [inert]")).not.toBeNull()
+    expect(api.startTerminal).toHaveBeenCalledTimes(2)
+    const commands = invokeMock.mock.calls.slice(beforeCommands).map(([command]) => command)
+    expect(
+      commands.filter((cmd) =>
+        /^(?:write_terminal(?:_binary)?|close_(?:saved_)?terminal)$/.test(cmd),
+      ),
+    ).toEqual([])
+
+    // The old monitor cannot be swapped back during an acknowledged saved-tab close.
+    const close = deferred<api.SavedTerminalClose>()
+    invokeMock.mockImplementation((cmd) =>
+      cmd === "close_saved_terminal" ? close.promise : Promise.resolve(undefined),
+    )
+    vi.mocked(confirm).mockResolvedValueOnce(true)
+    await act(async () => element<HTMLButtonElement>(".terminal-tab.is-active .tab-close").click())
+    expect(button().disabled).toBe(true)
+    await act(async () => button().click())
+    expect(first.dataset.active).toBe("true")
+    await act(async () => close.resolve({ confirmedExit: true, independentFailure: null }))
+    expect(container.querySelector(".terminal-monitor-caption > button")).toBeNull()
+    expect(container.contains(first)).toBe(false)
+    expect(container.contains(second)).toBe(true)
+  })
+
   it("explicitly focuses a tab picked from search even when it is already active", async () => {
     await mountAndResume()
     const terminal = (id: string) => element<HTMLElement>(`[data-terminal-id="${id}"]`)

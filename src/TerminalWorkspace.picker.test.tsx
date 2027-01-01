@@ -657,6 +657,312 @@ describe("open terminal tab search", () => {
     expect(unmounted).not.toHaveBeenCalled()
   })
 
+  const swap = () =>
+    container.querySelector<HTMLButtonElement>(".terminal-monitor-caption > button")
+  const setMonitor = () => {
+    act(() => container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!.click())
+    act(() => results()[0].click())
+    expect(swap()).not.toBeNull()
+    return swap()!
+  }
+  const swapKey = (
+    button: HTMLElement,
+    type: string,
+    key: string,
+    extra: KeyboardEventInit = {},
+  ) => {
+    const event = new KeyboardEvent(type, {
+      key,
+      code: key === " " ? "Space" : "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...extra,
+    })
+    act(() => button.dispatchEvent(event))
+    return event
+  }
+
+  it.each([
+    ["en", "Work here, monitor Same"],
+    ["ru", "Работать здесь, наблюдать за «Same»"],
+    ["zh", "在此操作，预览“Same”"],
+  ] as const)(
+    "split swap: exchanges exact mounted terminals with identical titles in %s",
+    (language, name) => {
+      act(() =>
+        root.render(<Harness tabs={[tab(0, "Same"), tab(1, "Same")]} language={language} />),
+      )
+      const button = setMonitor()
+      expect(button.getAttribute("aria-label")).toBe(name)
+      const inputs = Array.from(container.querySelectorAll("[data-terminal-view]"))
+      const initiallyMounted = mounted.mock.calls.length
+      const initiallyUnmounted = unmounted.mock.calls.length
+      act(() => button.click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+      expect(container.querySelector(".is-active [data-terminal-view]")).toBe(inputs[1])
+      expect(container.querySelector(".is-monitor [inert] [data-terminal-view]")).toBe(inputs[0])
+      act(() => swap()!.click())
+      expect(container.querySelector(".is-active [data-terminal-view]")).toBe(inputs[0])
+      expect(container.querySelector(".is-monitor [inert] [data-terminal-view]")).toBe(inputs[1])
+      expect(effect).not.toHaveBeenCalled()
+      expect(mounted.mock.calls).toHaveLength(initiallyMounted)
+      expect(unmounted.mock.calls).toHaveLength(initiallyUnmounted)
+    },
+  )
+
+  it.each(["Enter", " "])(
+    "split swap: waits for matching %j release, with no keyboard click or repeat sent onward",
+    (name) => {
+      const button = setMonitor()
+      button.focus()
+      expect(swapKey(button, "keydown", name).defaultPrevented).toBe(true)
+      expect(swapKey(button, "keydown", name, { repeat: true }).defaultPrevented).toBe(true)
+      act(() => button.click()) // A pointer/AT click during the held activation must not transfer focus.
+      expect(focus).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(button)
+      expect(swapKey(button, "keyup", name).defaultPrevented).toBe(true)
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+      expect(effect).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(["Enter", " "])(
+    "split swap: a blur or a replacement caption is not a physical %j release",
+    (key) => {
+      const button = setMonitor()
+      button.focus()
+      swapKey(button, "keydown", key)
+      outside.focus()
+      button.focus()
+      act(() => button.click())
+      expect(focus).not.toHaveBeenCalled()
+
+      const headers = container.querySelectorAll<HTMLButtonElement>(
+        ".terminal-tab > button:first-child",
+      )
+      act(() => headers[2].click())
+      const replacement = swap()!
+      expect(replacement).not.toBe(button)
+      replacement.focus()
+      act(() => replacement.click())
+      expect(focus.mock.calls).toEqual([["terminal-2"]])
+      swapKey(replacement, "keyup", key)
+      expect(focus.mock.calls).toEqual([["terminal-2"]])
+      act(() => replacement.click())
+      expect(focus.mock.calls).toEqual([["terminal-2"], ["terminal-1"]])
+    },
+  )
+
+  it.each(["Enter", " "])(
+    "split swap: scopes a retargeted %j repeat and release away from terminal input",
+    (key) => {
+      const button = setMonitor()
+      button.focus()
+      swapKey(button, "keydown", key)
+      const input = container.querySelector<HTMLTextAreaElement>(
+        ".terminal-pane.is-active textarea",
+      )!
+      input.focus()
+      const received = vi.fn()
+      input.addEventListener("keydown", received)
+      input.addEventListener("keyup", received)
+      expect(swapKey(input, "keydown", key, { repeat: true }).defaultPrevented).toBe(true)
+      const code = key === " " ? "Space" : "Enter"
+      expect(
+        swapKey(input, "keydown", "Unidentified", { repeat: true, code }).defaultPrevented,
+      ).toBe(true)
+      expect(received).not.toHaveBeenCalled()
+      const other = key === " " ? "Enter" : " "
+      expect(swapKey(input, "keydown", other, { repeat: true }).defaultPrevented).toBe(false)
+      expect(swapKey(input, "keyup", key).defaultPrevented).toBe(true)
+      expect(received).toHaveBeenCalledTimes(1)
+      expect(focus).not.toHaveBeenCalled()
+      expect(swapKey(input, "keydown", key).defaultPrevented).toBe(false)
+      expect(received).toHaveBeenCalledTimes(2)
+      act(() => button.click())
+      expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+    },
+  )
+
+  it("split swap: a fresh press recovers from a missed release; overlapping keys do not swap", () => {
+    const button = setMonitor()
+    button.focus()
+    swapKey(button, "keydown", "Enter")
+    swapKey(button, "keydown", " ")
+    swapKey(button, "keyup", "Enter")
+    act(() => button.click())
+    swapKey(button, "keyup", " ")
+    expect(focus).not.toHaveBeenCalled()
+
+    swapKey(button, "keydown", "Enter", { code: "NumpadEnter", location: 3 })
+    window.dispatchEvent(new Event("blur"))
+    const input = container.querySelector<HTMLTextAreaElement>(".terminal-pane.is-active textarea")!
+    input.focus()
+    // Independent main Enter is not a repeat of the numpad Enter held at blur.
+    expect(swapKey(input, "keydown", "Enter", { repeat: true }).defaultPrevented).toBe(false)
+    // The first real non-repeated numpad press after a lost release remains ordinary terminal input.
+    expect(
+      swapKey(input, "keydown", "Enter", { code: "NumpadEnter", location: 3 }).defaultPrevented,
+    ).toBe(false)
+    act(() => button.click())
+    expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+  })
+
+  const swapFeedback = () =>
+    container.querySelector<HTMLElement>(".terminal-monitor-caption .terminal-monitor-swap-status")
+
+  it.each([
+    [
+      "en",
+      "Enter",
+      "Enter",
+      "Release Enter. Already released? Focus this button, then press and release again.",
+    ],
+    [
+      "ru",
+      " ",
+      "Space",
+      "Отпустите Пробел. Уже отпустили? Переведите фокус на эту кнопку, затем снова нажмите и отпустите.",
+    ],
+    [
+      "zh",
+      "Enter",
+      "NumpadEnter",
+      "请松开数字键盘回车键。若已松开，请将焦点移到此按钮，再按下并松开。",
+    ],
+  ] as const)(
+    "split swap: explains an uncertain release in %s and accepts fresh matching input on the button",
+    (language, key, code, message) => {
+      act(() => root.render(<Harness language={language} />))
+      const button = setMonitor()
+      expect(swapFeedback()?.textContent ?? "").toBe("")
+      button.focus()
+      const modifiers = { code, location: code === "NumpadEnter" ? 3 : 0 }
+      try {
+        swapKey(button, "keydown", key, modifiers)
+        outside.focus()
+        window.dispatchEvent(new Event("blur"))
+        // The physical release was lost outside this window.
+        act(() => button.click())
+        expect(focus).not.toHaveBeenCalled()
+        expect(document.activeElement).toBe(outside)
+        expect(swapFeedback()?.getAttribute("role")).toBe("status")
+        expect(swapFeedback()?.textContent).toBe(message)
+        expect(button.getAttribute("aria-describedby")).toBe(swapFeedback()?.id)
+
+        const independent = key === " " ? "Enter" : " "
+        expect(swapKey(outside, "keydown", independent).defaultPrevented).toBe(false)
+        expect(swapKey(outside, "keyup", independent).defaultPrevented).toBe(false)
+        expect(swapFeedback()?.textContent).toBe(message)
+        button.focus()
+        swapKey(button, "keydown", key, modifiers)
+        swapKey(button, "keyup", key, modifiers)
+        expect(focus).toHaveBeenCalledExactlyOnceWith("terminal-1")
+        expect(swapFeedback()?.textContent).toBe("")
+      } finally {
+        swapKey(outside, "keyup", key, modifiers)
+      }
+    },
+  )
+
+  it("split swap: clears feedback after a release elsewhere and on a changed pair", () => {
+    const button = setMonitor()
+    button.focus()
+    swapKey(button, "keydown", "Enter")
+    swapKey(button, "keydown", " ")
+    outside.focus()
+    act(() => button.click())
+    expect(swapFeedback()?.textContent).toContain("Enter, Space")
+    swapKey(outside, "keyup", "Enter")
+    expect(swapFeedback()?.textContent).toContain("Release Space.")
+    swapKey(outside, "keydown", " ") // fresh nonrepeat on an independent control after a missed release
+    expect(swapFeedback()?.textContent).toBe("")
+    expect(focus).not.toHaveBeenCalled()
+    button.focus()
+    swapKey(button, "keydown", "Enter")
+    outside.focus()
+    act(() => button.click())
+    expect(swapFeedback()?.textContent).toContain("Release Enter.")
+    act(() =>
+      container
+        .querySelectorAll<HTMLButtonElement>(".terminal-tab > button:first-child")[2]
+        .click(),
+    )
+    const replacement = swap()!
+    expect(replacement).not.toBe(button)
+    expect(swapFeedback()?.textContent).toBe("")
+    act(() => replacement.click()) // Different pair: the physical key still belongs to the old gesture.
+    expect(swapFeedback()?.textContent).toContain("Release Enter.")
+    expect(focus.mock.calls).toEqual([["terminal-2"]])
+    swapKey(outside, "keyup", "Enter")
+    expect(swapFeedback()?.textContent).toBe("")
+    act(() => replacement.click())
+    expect(focus.mock.calls).toEqual([["terminal-2"], ["terminal-1"]])
+  })
+
+  it("split swap: cancels interrupted gestures and never chooses a replacement", () => {
+    let button = setMonitor()
+    button.focus()
+    const down = (extra: KeyboardEventInit = {}) => swapKey(button, "keydown", "Enter", extra)
+    const up = (extra: KeyboardEventInit = {}) => swapKey(button, "keyup", "Enter", extra)
+    for (const invalid of [
+      { isComposing: true },
+      { keyCode: 229 },
+      { shiftKey: true },
+      { repeat: true },
+    ]) {
+      down(invalid)
+      up()
+    }
+    down()
+    up({ code: "NumpadEnter" })
+    up()
+    down()
+    outside.focus()
+    button.focus()
+    up()
+    down()
+    window.dispatchEvent(new Event("blur"))
+    up()
+    down()
+    const modal = document.createElement("dialog")
+    modal.open = true
+    document.body.append(modal)
+    try {
+      up()
+      act(() => button.click())
+    } finally {
+      modal.remove()
+    }
+    down()
+    container.setAttribute("inert", "")
+    up()
+    act(() => button.click())
+    container.removeAttribute("inert")
+    down()
+    container.style.display = "none"
+    up()
+    act(() => button.click())
+    container.style.display = ""
+    down()
+    const headers = container.querySelectorAll<HTMLButtonElement>(
+      ".terminal-tab > button:first-child",
+    )
+    act(() => headers[2].click()) // monitor B remains, but A is no longer the active peer
+    expect(button.isConnected).toBe(false)
+    button = swap()!
+    button.focus()
+    up()
+    expect(focus.mock.calls).toEqual([["terminal-2"]])
+    down()
+    act(() => root.render(<Harness tabs={initialTabs.filter((tab) => tab.id !== "terminal-1")} />))
+    up()
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter" }))
+    expect(swap()).toBeNull()
+    expect(focus.mock.calls).toEqual([["terminal-2"]])
+    expect(effect).not.toHaveBeenCalled()
+  })
+
   it("shows a pinned tab only once when active, restores the preview on return and clears it on close", () => {
     const monitor = container.querySelector<HTMLButtonElement>(".terminal-monitor-trigger")!
     act(() => monitor.click())

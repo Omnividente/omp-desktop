@@ -17,6 +17,7 @@ import { t, type Lang } from "./i18n"
 import type { RuntimeHealthStatus } from "./runtimeIncidents"
 import { SessionControls } from "./SessionControls"
 import { differentResumeProfile, hasKnownResumeCatalogProfile } from "./ompResumeProfile"
+import { TerminalMonitorSwap } from "./TerminalMonitorSwap"
 import { TerminalView } from "./TerminalView"
 import { TerminalTabLabelDialog } from "./TerminalTabLabelDialog"
 import { TerminalTabPicker } from "./TerminalTabPicker"
@@ -60,6 +61,7 @@ interface TerminalWorkspaceProps {
   terminalFontFamily: string
   terminalFontSize: number
   launching: string | null
+  monitorSwapBlocked?: boolean
   installingDesktopUpdate: boolean
   ompConfig: OmpConfigSnapshot | null
   runtime: RuntimeInfo
@@ -196,6 +198,7 @@ export function TerminalWorkspace({
   terminalFontSize,
   launching,
   installingDesktopUpdate,
+  monitorSwapBlocked = false,
   ompConfig,
   runtime,
   runtimeStatusByTerminal,
@@ -1081,6 +1084,24 @@ export function TerminalWorkspace({
                   <div className="terminal-monitor-caption" title={tab.cwd}>
                     <span>{t(language, "terminalMonitorReadOnly")}</span>
                     <strong>{terminalTabLabel(tab)}</strong>
+                    <TerminalMonitorSwap
+                      key={activeTab.id}
+                      activeTitle={terminalTabLabel(activeTab)}
+                      disabled={
+                        monitorSwapBlocked ||
+                        launching !== null ||
+                        installingDesktopUpdate ||
+                        tab.switching ||
+                        activeTab.switching ||
+                        tab.primaryProviderPinPending ||
+                        activeTab.primaryProviderPinPending
+                      }
+                      language={language}
+                      onSwap={() => {
+                        setMonitoredTabId(activeTab.id)
+                        onFocusTerminal(tab.id)
+                      }}
+                    />
                   </div>
                 )}
                 <TerminalBlockCopyScope>
