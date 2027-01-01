@@ -242,6 +242,7 @@ export function SessionCopyModal({
   return (
     <div className="settings-backdrop" onMouseDown={close} role="presentation">
       <section
+        aria-describedby="session-copy-help"
         aria-labelledby="session-copy-title"
         aria-modal="true"
         className="settings-panel codex-import-panel"
@@ -264,7 +265,9 @@ export function SessionCopyModal({
           </button>
         </header>
         <div className="settings-scroll">
-          <p className="field-help">{t(language, "sessionCopyHelp")}</p>
+          <p className="field-help" id="session-copy-help">
+            {t(language, "sessionCopyHelp")}
+          </p>
           <p>
             {t(language, "sessionCopySource")}: {session.title}
           </p>
