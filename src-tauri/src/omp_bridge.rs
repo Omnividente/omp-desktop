@@ -783,19 +783,32 @@ fn validate_removed_provider_references(
     roles: &BTreeMap<String, String>,
     chains: &BTreeMap<String, Vec<String>>,
 ) -> Result<(), String> {
+    if removed.is_empty() {
+        return Ok(());
+    }
+    // Guard explicit provider names, not a prediction of which candidate OMP will run.
+    // Keep the original spelling of existing provider keys for the actual file mutation.
     let used = |selector: &str| {
-        strip_thinking(selector)
+        selector
+            .trim()
             .split_once('/')
-            .is_some_and(|(provider, _)| removed.contains(provider))
+            .is_some_and(|(provider, _)| {
+                removed
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(provider))
+            })
     };
+    let used_in_list = |value: &str| value.split(',').any(used);
     let role_references = roles
         .iter()
-        .filter(|(_, selector)| used(selector))
+        .filter(|(_, selector)| used_in_list(selector))
         .map(|(role, _)| role.as_str())
         .collect::<Vec<_>>();
     let fallback_references = chains
         .iter()
-        .filter(|(_, selectors)| selectors.iter().any(|selector| used(selector)))
+        // A runtime consumer may read one stored entry as ordered role patterns.
+        // Check every explicit reference without parsing or rewriting the chain.
+        .filter(|(key, selectors)| used(key) || selectors.iter().any(|entry| used_in_list(entry)))
         .map(|(chain, _)| chain.as_str())
         .collect::<Vec<_>>();
     if role_references.is_empty() && fallback_references.is_empty() {
@@ -3886,6 +3899,10 @@ fn role_catalog_match<'a>(
     selector: &str,
     models: &'a [OmpModelInfo],
 ) -> RoleCatalogMatch<'a> {
+    // Commas delimit ordered OMP candidates, never a single catalog identity.
+    if selector.contains(',') {
+        return RoleCatalogMatch::Runtime;
+    }
     // Match the catalog this role's picker actually offers (modelsForRole).
     let eligible = models.iter().filter(|model| match role {
         "image" => model.kind == "image",
@@ -4344,9 +4361,7 @@ fn normalize_fallback_chains(
         validate_fallback_selector(&key)
             .map_err(|error| format!("Некорректный ключ резервной цепочки `{key}`: {error}"))?;
 
-        if selectors.is_empty() {
-            return Err(format!("Резервная цепочка `{key}` не содержит моделей"));
-        }
+        // A present [] explicitly disables this chain; omitting the key may inherit fallbacks.
         let mut normalized_selectors = Vec::with_capacity(selectors.len());
         for selector in selectors {
             let selector = selector.trim().to_owned();
@@ -5101,6 +5116,34 @@ mod tests {
     }
 
     #[test]
+    fn ordered_role_candidates_remain_literal_without_claiming_catalog_health() {
+        let local = OmpModelInfo {
+            kind: "tiny".into(),
+            ..model("local", "lfm2.5-230m")
+        };
+        let fast = model("p", "fast1");
+        // Even a catalog ID with that literal spelling must not swallow a role list.
+        let literal = model("p", "fast1,local/lfm2.5-230m");
+        for raw in [
+            "local/lfm2.5-230m,p/fast1",
+            " @smol:high, p/fast1, p/fast1 ",
+            "p/fast1,local/lfm2.5-230m",
+        ] {
+            let configured = BTreeMap::from([("tiny".to_owned(), raw.to_owned())]);
+            let catalog = [local.clone(), fast.clone(), literal.clone()];
+            for models in [&catalog[..], &catalog[1..2], &[]] {
+                let snapshot = build_roles(&configured, models);
+                let role = snapshot.iter().find(|r| r.role == "tiny").unwrap();
+                assert_eq!(role.selector, raw);
+                assert_eq!(role.status, "runtime");
+                assert!(role.model.is_none() && !role.available && role.detail.is_none());
+                assert!(role_warning(role).is_none());
+            }
+            assert!(validate_role_selector(raw).is_err()); // Single-selector editor stays strict.
+        }
+    }
+
+    #[test]
     fn role_health_uses_only_applicable_kinds_and_leaves_missing_evidence_unconfirmed() {
         let chat = model("chat-provider", "shared");
         let mut image = model("media-provider", "shared");
@@ -5470,6 +5513,98 @@ providers:
     }
 
     #[test]
+    fn provider_removal_checks_each_ordered_role_candidate_without_rewriting_it() {
+        let removed = BTreeSet::from(["Existing-Gateway".to_owned()]);
+        for raw in [
+            "Existing-Gateway/first,other/second",
+            "@smol:low, Existing-Gateway/second:high",
+            "other/first, , other/second, EXISTING-GATEWAY/family/Third:low",
+            "other/first,existing-gateway/a,Existing-Gateway/a",
+        ] {
+            let roles = BTreeMap::from([("tiny".to_owned(), raw.to_owned())]);
+            let error = validate_removed_provider_references(&removed, &roles, &BTreeMap::new())
+                .expect_err("any explicit candidate protects its provider");
+            assert!(error.contains("[tiny]"));
+            assert_eq!(roles["tiny"], raw);
+        }
+        let aliases = BTreeMap::from([(
+            "Existing-Gateway".to_owned(),
+            "@Existing-Gateway:high,*,pi/Existing-Gateway,other/Existing-Gateway/id,Existing-Gateway-2/id".to_owned(),
+        )]);
+        assert!(validate_removed_provider_references(&removed, &aliases, &BTreeMap::new()).is_ok());
+        assert_eq!(removed, BTreeSet::from(["Existing-Gateway".to_owned()]));
+    }
+
+    #[test]
+    fn provider_removal_checks_fallback_keys_and_entries_not_just_role_names() {
+        let removed = BTreeSet::from(["Existing-Gateway".to_owned()]);
+        for (key, selectors) in [
+            ("existing-gateway/Model:high", vec!["other/backup"]),
+            ("Existing-Gateway/*", vec![]),
+            ("EXISTING-GATEWAY/family/*", vec!["other/backup"]),
+            ("slow", vec!["other/first", "existing-gateway/family/*"]),
+            ("web", vec!["other/one, Existing-Gateway/two"]),
+        ] {
+            let chains = BTreeMap::from([(
+                key.to_owned(),
+                selectors.iter().map(|s| (*s).to_owned()).collect(),
+            )]);
+            let error = validate_removed_provider_references(&removed, &BTreeMap::new(), &chains)
+                .expect_err("explicit key or entry protects its provider");
+            assert!(error.contains(&format!("[{key}]")));
+        }
+        let unrelated = BTreeMap::from([(
+            "Existing-Gateway".into(),
+            vec![
+                "different/Existing-Gateway/id".into(),
+                "Existing-Gateway-2/*".into(),
+            ],
+        )]);
+        assert!(
+            validate_removed_provider_references(&removed, &BTreeMap::new(), &unrelated).is_ok()
+        );
+    }
+
+    #[test]
+    fn provider_removal_checks_raw_candidates_in_runtime_owned_fallback_entries() {
+        let removed = BTreeSet::from(["Existing-Gateway".to_owned()]);
+        for role in ["widget", "tiny", "custom"] {
+            let raw = "p/gone, Existing-Gateway/current:high";
+            let chains = BTreeMap::from([(role.to_owned(), vec![raw.to_owned()])]);
+            let error = validate_removed_provider_references(&removed, &BTreeMap::new(), &chains)
+                .expect_err("stored entry includes the deleted provider");
+            assert!(error.contains(&format!("[{role}]")));
+            assert_eq!(chains[role], [raw]);
+            let unrelated = BTreeMap::from([(
+                role.to_owned(),
+                vec!["p/gone, other/Existing-Gateway/current, @Existing-Gateway".to_owned()],
+            )]);
+            assert!(
+                validate_removed_provider_references(&removed, &BTreeMap::new(), &unrelated)
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn provider_named_pi_is_not_exempted_by_legacy_role_alias_spelling() {
+        let removed = BTreeSet::from(["pi".to_owned()]);
+        // The role resolver expands pi/smol, but session retry routing also reads
+        // raw role primaries as provider/model selectors. Do not lose that reference.
+        for raw in ["pi/smol:high", "pi/unknown-model"] {
+            let roles = BTreeMap::from([("default".into(), raw.into())]);
+            let chains = BTreeMap::from([("default".into(), vec!["other/backup".into()])]);
+            assert!(validate_removed_provider_references(&removed, &roles, &chains).is_err());
+        }
+        let wildcard = BTreeMap::from([("pi/*".into(), Vec::new())]);
+        assert!(
+            validate_removed_provider_references(&removed, &BTreeMap::new(), &wildcard).is_err()
+        );
+        let aliases = BTreeMap::from([("default".into(), "@smol:high,other/pi/model".into())]);
+        assert!(validate_removed_provider_references(&removed, &aliases, &BTreeMap::new()).is_ok());
+    }
+
+    #[test]
     fn partial_role_updates_preserve_untouched_live_assignments() {
         let live = BTreeMap::from([
             ("default".to_owned(), "catalog/old".to_owned()),
@@ -5588,6 +5723,35 @@ providers:
             "model?query",
         ] {
             assert!(validate_role_selector(selector).is_err(), "{selector}");
+        }
+    }
+
+    #[test]
+    fn explicit_empty_fallback_chains_survive_normalization_and_readback() {
+        let normalized = normalize_fallback_chains(HashMap::from([
+            ("web".into(), vec![]),
+            ("p/*".into(), vec![]),
+            ("default".into(), vec!["p/fast".into()]),
+        ]))
+        .unwrap();
+        let value = serde_json::to_value(&normalized).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"web": [], "p/*": [], "default": ["p/fast"]})
+        );
+        let read = extract_string_lists(
+            &serde_json::json!({"retry.fallbackChains": {"value": value}}),
+            "retry.fallbackChains",
+        );
+        assert_eq!(read, normalized);
+        assert!(!read.contains_key("tiny"));
+        for invalid in [
+            HashMap::from([("".into(), vec![])]),
+            HashMap::from([("p/".into(), vec![])]),
+            HashMap::from([("web".into(), vec![" ".into()])]),
+            HashMap::from([("web".into(), vec![]), (" web ".into(), vec![])]),
+        ] {
+            assert!(normalize_fallback_chains(invalid).is_err());
         }
     }
 

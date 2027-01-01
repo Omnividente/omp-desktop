@@ -375,7 +375,7 @@ function serializeFallbackChains(
       throw new Error(t(language, "fallbackDuplicateKeyError"))
     }
     const selectors = draft.selectors.map((selector) => selector.trim())
-    if (selectors.length === 0 || selectors.some((selector) => !selector)) {
+    if (selectors.some((selector) => !selector)) {
       throw new Error(t(language, "fallbackEmptyModelError"))
     }
     chains[key] = selectors
@@ -417,6 +417,7 @@ function credentialSourceLabel(language: Lang, source: OmpCredentialInfo["source
 function credentialStatusLabel(language: Lang, credential: OmpCredentialInfo): string {
   if (credential.status === "disabled") return t(language, "providerDisabled")
   if (
+    credential.status === "auth-error" ||
     credential.status === "limited" ||
     credential.status === "exhausted" ||
     credential.status === "unavailable"
@@ -1696,16 +1697,36 @@ export function SettingsPanel({
         </span>
       </div>
       <p className="role-description">{roleDescription(language, role.role)}</p>
-      <ModelPicker
-        language={language}
-        models={modelsForRole(ompConfig?.models ?? [], role.role)}
-        onChange={(selector) => setRoleDrafts((current) => ({ ...current, [role.role]: selector }))}
-        onOpenChange={(open) => setOpenRole(open ? role.role : null)}
-        open={openRole === role.role}
-        role={role.role}
-        value={Object.hasOwn(roleDrafts, role.role) ? roleDrafts[role.role] : role.selector}
-      />
-      <p className={`role-health is-${role.status}`}>{statusDescription(language, role.status)}</p>
+      {role.selector.includes(",") ? (
+        <>
+          <div
+            aria-label={t(language, "roleSelectorList")}
+            className="role-selector-list"
+            role="group"
+            tabIndex={0}
+          >
+            <code>{role.selector}</code>
+          </div>
+          <p className="role-health">{t(language, "roleSelectorListHelp")}</p>
+        </>
+      ) : (
+        <>
+          <ModelPicker
+            language={language}
+            models={modelsForRole(ompConfig?.models ?? [], role.role)}
+            onChange={(selector) =>
+              setRoleDrafts((current) => ({ ...current, [role.role]: selector }))
+            }
+            onOpenChange={(open) => setOpenRole(open ? role.role : null)}
+            open={openRole === role.role}
+            role={role.role}
+            value={Object.hasOwn(roleDrafts, role.role) ? roleDrafts[role.role] : role.selector}
+          />
+          <p className={`role-health is-${role.status}`}>
+            {statusDescription(language, role.status)}
+          </p>
+        </>
+      )}
     </article>
   )
 
@@ -2683,7 +2704,14 @@ export function SettingsPanel({
 
                             <div className="fallback-chain-label">
                               <strong>{t(language, "fallbackModels")}</strong>
-                              <small>{t(language, "fallbackModelsHelp")}</small>
+                              <small>
+                                {t(
+                                  language,
+                                  chain.selectors.length === 0
+                                    ? "fallbackEmptyChainHelp"
+                                    : "fallbackModelsHelp",
+                                )}
+                              </small>
                             </div>
                             <div className="fallback-entry-list">
                               {chain.selectors.map((selector, index) => {
