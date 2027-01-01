@@ -72,6 +72,8 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
+    if (requested === 'Settings') steps.push({ step: 'extension-jump-verified' })
+    if (requested === 'Markdown' && name === 'Markdown') steps.push({ step: 'markdown-focus-verified' })
     if (name === 'SessionCopy') steps.push(...copySteps.map(step => ({ step })))
     if (name === 'Settings' || name === 'SettingsFonts') steps.push({ step: 'saved-on-disk' })
     const captures = name === 'Interface' && requested === 'all'
@@ -80,7 +82,9 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
       result.screenshots.push(image)
       save(join(evidence, image), png)
     }
-    result.scenarios[name] = { status: 'passed', ...observed[name] }
+    result.scenarios[name] = { status: 'passed', ...observed[name],
+      ...(requested === 'Markdown' && name === 'Markdown' ? { focusRetained: true } : {}),
+      ...(requested === 'Settings' ? { extensionJump: { anchor: 'settings-panel-extensions', forward: 'Installed', inventoryError: true, settingsBytesUnchanged: true } } : {}) }
     steps.push({ step: name + '-passed', elapsedMs: steps.length })
   }
   steps.push({ step: 'complete' })
@@ -122,6 +126,46 @@ for (const [mode, names] of Object.entries(plans)) {
     assert.equal(completeScenarios(result, steps), false)
   })
 }
+
+test('explicit Markdown requires fresh keyboard copy focus evidence after the existing route', t => {
+  for (const mutate of [item => { delete item.focusRetained }, item => { item.focusRetained = false },
+    item => { item.focusRetained = 'true' }, item => { item.extra = 'private' }]) {
+    const { path, result, finish } = fixture(t)
+    mutate(result.scenarios.Markdown)
+    save(path, result)
+    assert.deepEqual(finish().final.scenarios.Markdown, { status: 'failed' })
+  }
+  const { result, steps, finish } = fixture(t)
+  const marker = steps.find(row => row.step === 'markdown-focus-verified')
+  for (const trace of [steps.filter(row => row !== marker), [marker, ...steps], [...steps.slice(0, -1), marker, steps.at(-1)]]) {
+    assert.equal(completeScenarios(result, trace), false)
+  }
+  assert.deepEqual(finish('failure').final.scenarios.Markdown, { status: 'failed' })
+})
+
+test('explicit Settings requires the exact keyboard handoff, unchanged settings and ordered proof', t => {
+  for (const mutate of [
+    item => { delete item.extensionJump },
+    item => { item.extensionJump.anchor = 'settings-extensions' },
+    item => { item.extensionJump.forward = 'Close' },
+    item => { item.extensionJump.settingsBytesUnchanged = false },
+    item => { item.extensionJump.inventoryError = false },
+    item => { item.extensionJump.extra = 'private' },
+  ]) {
+    const { path, result, finish } = fixture(t, 'Settings')
+    mutate(result.scenarios.Settings)
+    save(path, result)
+    const { final } = finish()
+    assert.equal(final.status, 'failed')
+    assert.deepEqual(final.scenarios.Settings, { status: 'failed' })
+  }
+  const { result, steps, finish } = fixture(t, 'Settings')
+  const marker = steps.find(row => row.step === 'extension-jump-verified')
+  for (const trace of [steps.filter(row => row !== marker), [marker, ...steps], [...steps.slice(0, -1), marker, steps.at(-1)]]) {
+    assert.equal(completeScenarios(result, trace), false)
+  }
+  assert.deepEqual(finish('failure').final.scenarios.Settings, { status: 'failed' })
+})
 
 test('SettingsFonts is opt-in; its exact typed receipt and ordered disk proof are required', t => {
   const { result, steps, finish } = fixture(t, 'SettingsFonts', 'Windows')
@@ -273,7 +317,7 @@ for (const outcome of ['failure', 'cancelled', 'success']) {
     result.scenarios.Markdown = { status: 'running' }
     result.screenshots.pop()
     save(path, result)
-    save(log, steps.slice(0, -2))
+    save(log, steps.slice(0, steps.findIndex(row => row.step === 'Markdown') + 1))
     const { final, trace } = finish(outcome)
     assert.equal(final.status, 'failed')
     assert.equal(final.failure, 'smoke-interrupted')

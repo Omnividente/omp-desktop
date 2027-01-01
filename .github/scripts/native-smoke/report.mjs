@@ -44,6 +44,19 @@ export function beginScenario(result, name) {
 export function completeScenarios({ requested, scenarios }, steps) {
   if (typeof requested !== 'string' || !Object.hasOwn(plans, requested) || !scenarios || typeof scenarios !== 'object' || Array.isArray(scenarios)) return false
   const expected = plans[requested]
+  if (requested === 'Markdown') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture', 'launch', 'Sessions', 'Sessions-passed', 'Markdown', 'markdown-focus-verified', 'Markdown-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), ['Sessions', 'Markdown']) &&
+      scenarios.Sessions?.status === 'passed' && scenarios.Markdown?.status === 'passed'
+  }
+  if (requested === 'Settings') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    if (!isDeepStrictEqual(route, ['fixture', 'launch', 'Settings', 'extension-jump-verified', 'saved-on-disk', 'Settings-passed'])) return false
+    return isDeepStrictEqual(Object.keys(scenarios), ['Settings']) && scenarios.Settings?.status === 'passed'
+  }
   if (requested === 'SettingsFonts') {
     const route = steps.map(row => row?.step)
     if (route.at(-1) === 'complete') route.pop()
@@ -87,6 +100,7 @@ export function save(path, data) {
 const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-invalid result-missing diagnostics-invalid
   scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
   nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
+  extension-jump-search extension-jump-anchor extension-jump-tab extension-jump-disk extension-jump-verified copy-focus markdown-focus-verified extension-jump-list
   opened-history markdown-structure markdown-visibility dom-code copy-confirmed clipboard-read clipboard-code initial-option option-changed
   save-acknowledged option-persisted process-reused option-after-restart settings-closed resume-target terminal-focus
   pty-receipt input-focused pty-routing successful-exit buffer-focus unicode-roundtrip duplicate-pty picker-shortcut
@@ -145,6 +159,13 @@ const observations = {
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
 
+function expectedObservation(name, requested) {
+  if (name === 'Markdown' && requested === 'Markdown') return { ...observations.Markdown, focusRetained: true }
+  return name === 'Settings' && requested === 'Settings'
+    ? { ...observations.Settings, extensionJump: { anchor: 'settings-panel-extensions', forward: 'Installed', inventoryError: true, settingsBytesUnchanged: true } }
+    : observations[name]
+}
+
 function cleanScenarios(raw, requested, help) {
   const scenarios = {}
   for (const name of ['SessionCopy', 'SettingsFonts'].includes(requested) ? [requested] : all) {
@@ -160,8 +181,8 @@ function cleanScenarios(raw, requested, help) {
       scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
       continue
     }
-    if (name === 'SettingsFonts') {
-      const expected = { status: 'passed', ...observations.SettingsFonts }
+    if (name === 'SettingsFonts' || (name === requested && ['Settings', 'Markdown'].includes(name))) {
+      const expected = { status: 'passed', ...expectedObservation(name, requested) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
       continue
     }
@@ -194,7 +215,7 @@ function completeEvidence(result, help) {
       isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name]))) &&
     measuredScenes(result.requested).every(name => validScene(result.visual?.[name], name)) &&
     expected.every(name => name === 'Interface' ? result.scenarios.Interface.sizes?.length === 2 :
-      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...observations[name], ...(name === 'SessionCopy' ? { help } : {}) }))
+      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...expectedObservation(name, result.requested), ...(name === 'SessionCopy' ? { help } : {}) }))
 }
 
 // CDP and ImageMagick png24 produce non-interlaced, 8-bit RGB(A) scans.
@@ -319,6 +340,8 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
   else if (!report.canonical || !completeEvidence(result, help) || !isDeepStrictEqual(raw, { ...result, status: 'passed' })) failure = 'result-invalid'
   if (failure) {
     // The opt-in receipt describes one completed route, never partial positive proof.
+    if (env.SCENARIO === 'Settings' && result.scenarios.Settings) result.scenarios.Settings = { status: 'failed' }
+    if (env.SCENARIO === 'Markdown' && result.scenarios.Markdown) result.scenarios.Markdown = { status: 'failed' }
     if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }
     if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
     result.failure = failure
