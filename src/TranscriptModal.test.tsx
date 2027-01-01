@@ -2092,16 +2092,22 @@ it("waits for the clipboard response and prevents repeated copy while pending", 
       complete = resolve
     }),
   )
-  await click("Copy loaded dialogue (Markdown)")
   const button = container.querySelector<HTMLButtonElement>(
     '[aria-label="Copy loaded dialogue (Markdown)"]',
   )!
-  expect(button.disabled).toBe(true)
+  button.focus()
+  await act(async () => button.click())
+  expect(button.getAttribute("aria-disabled")).toBe("true")
   expect(button.textContent).toBe("Copying…")
   await act(async () => button.click())
   expect(writeText).toHaveBeenCalledTimes(1)
+  const save = container.querySelector<HTMLButtonElement>(
+    '[aria-label="Save loaded dialogue (.md)…"]',
+  )!
+  save.focus()
   await act(async () => complete())
-  expect(button.disabled).toBe(false)
+  expect(document.activeElement).toBe(save)
+  expect(button.getAttribute("aria-disabled")).toBe("false")
   expect(button.textContent).toBe("Copied")
 })
 

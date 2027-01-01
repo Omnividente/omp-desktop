@@ -223,13 +223,13 @@
   user-select: none;
 }
 
-.markdown-copy-button:hover:not(:disabled) {
+.markdown-copy-button:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--text);
   background: var(--panel-raised);
   border-color: var(--accent);
 }
 
-.markdown-copy-button:disabled {
+.markdown-copy-button:is(:disabled, [aria-disabled="true"]) {
   cursor: wait;
   opacity: 0.7;
 }

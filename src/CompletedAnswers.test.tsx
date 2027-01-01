@@ -425,11 +425,11 @@ it.each([
   await act(async () => button("Show answer").click())
   const label = t("en", key)
   await act(async () => button(label).click())
-  expect(button(label).disabled).toBe(true)
+  expect(button(label).getAttribute("aria-disabled")).toBe("true")
   await act(async () => button("Previous answer").click())
   expect(container.querySelector("nav")?.textContent).toContain("1 / 2")
   // Retain all observations even on baseline so the stale settlement is checked too.
-  const independentlyEnabled = !button(label).disabled
+  const independentlyEnabled = button(label).getAttribute("aria-disabled") === "false"
   const navigationFeedback = button(label).textContent
   await act(async () => button(label).click())
   const independentCalls = vi.mocked(writeText).mock.calls.length
@@ -438,7 +438,7 @@ it.each([
     else old.reject(new Error("Synthetic old clipboard failure"))
   })
   const lateFeedback = button(label).textContent
-  const lateDisabled = button(label).disabled
+  const lateDisabled = button(label).getAttribute("aria-disabled") === "true"
   const lateErrors = onError.mock.calls.length
   await act(async () => current.resolve())
   expect.soft(independentlyEnabled).toBe(true)
@@ -448,7 +448,7 @@ it.each([
   expect.soft(lateDisabled).toBe(true)
   expect.soft(lateErrors).toBe(0)
   expect.soft(button(label).textContent).toBe(t("en", "clipboardCopied"))
-  expect.soft(button(label).disabled).toBe(false)
+  expect.soft(button(label).getAttribute("aria-disabled")).toBe("false")
   expect
     .soft(vi.mocked(writeText).mock.calls)
     .toEqual([
@@ -470,7 +470,7 @@ it.each(["copyMessage", "copyMarkdown"] as const)(
     const label = t("en", key)
     await act(async () => button(label).click())
     await act(async () => button("Previous answer").click())
-    expect(button(label).disabled).toBe(false)
+    expect(button(label).getAttribute("aria-disabled")).toBe("false")
     await act(async () => old.reject(new Error("Synthetic old failure")))
     expect(onError).not.toHaveBeenCalled()
     expect(button(label).textContent).toBe(label)
@@ -493,7 +493,7 @@ it.each(["copyMessage", "copyMarkdown"] as const)(
     const label = t("en", key)
     await act(async () => button(label).click())
     expect(onError).toHaveBeenCalledExactlyOnceWith("Error: Synthetic current failure")
-    expect(button(label).disabled).toBe(false)
+    expect(button(label).getAttribute("aria-disabled")).toBe("false")
     expect(button(label).textContent).toBe(label)
     await act(async () => button(label).click())
     expect(writeText).toHaveBeenCalledTimes(2)
@@ -519,7 +519,7 @@ it.each([
     clone ? { ...value, entries: value.entries.map((entry) => ({ ...entry })) } : value,
   )
   await render({ ...tab, completedResponseVersion: 1 })
-  expect(button(label).disabled).toBe(!clone)
+  expect(button(label).getAttribute("aria-disabled")).toBe(String(!clone))
   expect(button(label).textContent).toBe(clone ? label : t("en", "copying"))
   await act(async () => old.resolve())
   expect(button(label).textContent).toBe(clone ? label : t("en", "clipboardCopied"))

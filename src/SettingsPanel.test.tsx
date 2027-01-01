@@ -411,6 +411,64 @@ describe("SettingsPanel Save state", () => {
     expect(document.activeElement).toBe(heading)
   })
 
+  it.each(["ru", "en", "zh"] as const)(
+    "hands off keyboard navigation to the labelled Extensions panel after a jump (%s)",
+    async (language) => {
+      await renderRuntime(runtime, { ...settings, language })
+      const field = searchSetting("MCP")
+      expect(container.querySelectorAll(".settings-jump-results button")).toHaveLength(1)
+      await act(async () => {
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+      })
+      const panel = container.querySelector<HTMLElement>("#settings-panel-extensions")!
+      const tab = container.querySelector<HTMLElement>("#settings-tab-extensions")!
+      expect(document.activeElement).toBe(panel)
+      expect(panel.getAttribute("role")).toBe("tabpanel")
+      expect(panel.getAttribute("aria-labelledby")).toBe(tab.id)
+      expect(tab.textContent).toBe(t(language, "settingsExtensionsTab"))
+      expect(field.value).toBe("")
+      for (const shiftKey of [false, true]) {
+        const key = new KeyboardEvent("keydown", {
+          key: "Tab",
+          bubbles: true,
+          cancelable: true,
+          shiftKey,
+        })
+        act(() => panel.dispatchEvent(key))
+        expect(key.defaultPrevented).toBe(false)
+      }
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it("keeps the Extensions jump in keyboard order after a successful inventory read", async () => {
+    const request = vi.spyOn(await import("./extensions"), "extensionRequest").mockResolvedValue({
+      items: [],
+      history: [],
+      checkedAt: 1,
+    })
+    try {
+      await renderRuntime(runtime, { ...settings, language: "en" })
+      const field = searchSetting("MCP")
+      await act(async () => {
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+      })
+      const panel = container.querySelector<HTMLElement>("#settings-panel-extensions")!
+      const installed = panel.querySelector<HTMLButtonElement>(".ext-nav button")!
+      expect(document.activeElement).toBe(panel)
+      expect(installed.textContent).toBe("Installed")
+      expect(installed.matches(":disabled")).toBe(false)
+      expect(panel.querySelector('.ext-feedback [role="alert"]')).toBeNull()
+      const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true })
+      act(() => panel.dispatchEvent(tab))
+      expect(tab.defaultPrevented).toBe(false)
+      expect(request.mock.calls).toEqual([[{ op: "list", project: null }]])
+      expect(saveSettingsBundleMock).not.toHaveBeenCalled()
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   const searchableOperations: NonNullable<OmpConfigSnapshot["operationalSettings"]> = [
     {
       key: "input.confirmInterrupt",

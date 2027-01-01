@@ -54,7 +54,12 @@ export function CopyButton({ text, label, describedBy, scope, lang, onError }: C
     <button
       className="markdown-copy-button"
       type="button"
-      disabled={status === "copying"}
+      aria-disabled={status === "copying"}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
+        // A held activation key must not start another copy after the IPC settles.
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault()
+      }}
       onClick={() => void copy()}
       aria-label={label}
       aria-describedby={describedBy}
