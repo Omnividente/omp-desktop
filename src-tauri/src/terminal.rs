@@ -3655,6 +3655,11 @@ fn spawn_terminal_process(
         breadcrumb_name_for_terminal(&terminal_id, pair.master.tty_name().as_deref());
     #[cfg(not(unix))]
     let breadcrumb_name = breadcrumb_name_for_terminal(&terminal_id, None);
+    // Preserve the pre-PTY capture time; the actual PTY name is known only now.
+    let breadcrumb_snapshot = own_breadcrumb_snapshot(
+        breadcrumb_snapshot,
+        &terminal_sessions_dir.join(&breadcrumb_name),
+    );
     #[cfg(windows)]
     let containment = match WindowsJobObject::new() {
         Ok(job) => job,
@@ -3912,6 +3917,14 @@ fn snapshot_breadcrumbs(directory: &Path) -> HashMap<PathBuf, u128> {
             breadcrumb_modified(&path).map(|modified| (path, modified))
         })
         .collect()
+}
+
+fn own_breadcrumb_snapshot(
+    mut snapshot: HashMap<PathBuf, u128>,
+    direct: &Path,
+) -> HashMap<PathBuf, u128> {
+    // A new map drops both the neighboring paths and the directory-sized allocation.
+    snapshot.remove_entry(direct).into_iter().collect()
 }
 
 fn breadcrumb_modified(path: &Path) -> Option<u128> {
@@ -12473,6 +12486,28 @@ mod tests {
         .is_none());
 
         fs::remove_dir_all(&directory).expect("fixture directory should be removable");
+    }
+
+    #[test]
+    fn retained_breadcrumb_baseline_keeps_only_the_exact_prelaunch_entry() {
+        let directory = Path::new("synthetic");
+        let mut captured: HashMap<_, _> = (0..4096)
+            .map(|index| (directory.join(format!("neighbor-{index}")), index as u128))
+            .collect();
+        let direct = directory.join("pts-42");
+        captured.insert(direct.clone(), 17);
+        let missing = directory.join("apple-terminal-42");
+        let absent = super::own_breadcrumb_snapshot(captured.clone(), &missing);
+        assert!(absent.is_empty());
+        assert_eq!(
+            absent.capacity(),
+            HashMap::<PathBuf, u128>::new().capacity()
+        );
+
+        let retained = super::own_breadcrumb_snapshot(captured, &direct);
+        let expected = HashMap::from([(direct, 17)]);
+        assert_eq!(retained, expected);
+        assert_eq!(retained.capacity(), expected.capacity());
     }
 
     #[test]

@@ -899,21 +899,40 @@ function SessionListContent({
               // Imported IDs and paths can be reused. Overlay only the exact
               // running journal, never a request, fallback or another branch.
               const identity = runningTab?.savedSessionIdentity
-              const currentModel =
+              const exactTab =
                 identity &&
                 identity.id === session.id &&
                 identity.filePath === session.filePath &&
                 identity.cwd === session.cwd &&
                 identity.createdAt === session.createdAt &&
-                runningTab?.sessionId === session.id &&
+                runningTab.sessionId === session.id &&
                 runningTab.sessionPath === session.filePath &&
                 !runningTab.resumeModelUnconfirmed &&
                 runningTab.currentModelRole !== "fallback"
-                  ? runningTab.selection?.phase === "bound" &&
-                    runningTab.selection.through !== undefined
-                    ? runningTab.currentModel
-                    : runningTab.selection?.saved?.model
+                  ? runningTab
                   : undefined
+              const selection = exactTab?.selection
+              const evidence = selection?.modelEvidence
+              // A new PTY or journal can report an effort without confirming the retained model.
+              const liveModel =
+                selection?.phase === "bound" &&
+                selection.through !== undefined &&
+                Number.isSafeInteger(selection.through) &&
+                selection.through > 0 &&
+                evidence &&
+                evidence.selector === exactTab?.currentModel &&
+                evidence.scope === exactTab.toolApprovalScope &&
+                evidence.generation === (selection.generation ?? 0)
+                  ? evidence.selector
+                  : undefined
+              const rowModel =
+                liveModel ??
+                selection?.saved?.model ??
+                (selection?.phase === "bound" && !exactTab?.requiresLiveSelection
+                  ? session.selectionTruncated || session.historicalRetryEffort
+                    ? null
+                    : session.model
+                  : undefined)
               const sessionOpen = Boolean(sessionTab)
               const sessionRunning = Boolean(runningTab)
               const sessionThinking = runningTab?.activity === "thinking"
@@ -1029,9 +1048,9 @@ function SessionListContent({
                     selected={selected}
                     session={session}
                     currentModel={
-                      currentModel ?? (runningTab?.requiresLiveSelection ? null : undefined)
+                      rowModel === undefined && runningTab?.requiresLiveSelection ? null : rowModel
                     }
-                    modelIsLive={!!currentModel && runningTab?.selection?.phase === "bound"}
+                    modelIsLive={!!liveModel}
                     sessionOpen={sessionOpen}
                     sessionRunning={sessionRunning}
                     sessionThinking={sessionThinking}
