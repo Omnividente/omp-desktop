@@ -124,7 +124,7 @@ export function save(path, data) {
 
 const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-invalid result-missing diagnostics-invalid
   scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
-  swap-identity swap-wire swap-split swap-key swap-calibrated swap-layout swap-retarget-key swap-retargeted swap-enter swap-space swap-pointer swap-normal swap-closed
+  swap-focus-setup swap-identity swap-wire swap-split swap-key swap-calibrated swap-layout swap-retarget-key swap-retargeted swap-enter swap-space swap-pointer swap-normal swap-closed
   nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
   extension-jump-search extension-jump-anchor extension-jump-tab extension-jump-disk extension-jump-verified copy-focus markdown-focus-verified extension-jump-list
   archive-key archive-noop archive-unique-enter archive-reader archive-return archive-before-resume archive-actor archive-resume-control
@@ -193,7 +193,11 @@ const observations = {
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
 
-function expectedObservation(name, requested) {
+function expectedObservation(name, requested, platform) {
+  if (name === 'TerminalMonitorSwap' && requested === name) return {
+    focusSetup: platform === 'Windows' ? 'programmatic-webview-focus' : platform === 'Linux' ? 'trusted-caption-tab' : undefined,
+    ...observations[name],
+  }
   if (requested === 'ArchiveEnter' && name === 'Sessions') return { ...observations.Sessions,
     trustedEnters: 4, emptyNoOp: true, noMatchNoOp: true, ambiguousNoOp: true, exactReaderPath: true }
   if (requested === 'ArchiveEnter' && name === 'Resume') return { ...observations.Resume,
@@ -204,7 +208,7 @@ function expectedObservation(name, requested) {
     : observations[name]
 }
 
-function cleanScenarios(raw, requested, help) {
+function cleanScenarios(raw, requested, help, platform) {
   const scenarios = {}
   for (const name of ['SessionCopy', 'SettingsFonts', 'ProviderSettings', 'TerminalMonitorSwap'].includes(requested) ? [requested] : all) {
     const item = raw?.[name]
@@ -221,7 +225,7 @@ function cleanScenarios(raw, requested, help) {
     }
     if (name === 'TerminalMonitorSwap' || name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
       (name === requested && ['Settings', 'Markdown'].includes(name))) {
-      const expected = { status: 'passed', ...expectedObservation(name, requested) }
+      const expected = { status: 'passed', ...expectedObservation(name, requested, platform) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
       continue
     }
@@ -256,7 +260,7 @@ function completeEvidence(result, help) {
       isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name]))) &&
     measuredScenes(result.requested).every(name => validScene(result.visual?.[name], name)) &&
     expected.every(name => name === 'Interface' ? result.scenarios.Interface.sizes?.length === 2 :
-      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...expectedObservation(name, result.requested), ...(name === 'SessionCopy' ? { help } : {}) }))
+      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...expectedObservation(name, result.requested, result.platform), ...(name === 'SessionCopy' ? { help } : {}) }))
 }
 
 // CDP and ImageMagick png24 produce non-interlaced, 8-bit RGB(A) scans.
@@ -356,7 +360,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     if (env.SCENARIO === 'SessionCopy') {
       try { help = readCopyHelp(env) } catch { /* fail closed; never retain unbound help text */ }
     }
-    result.scenarios = cleanScenarios(raw.scenarios, env.SCENARIO, help)
+    result.scenarios = cleanScenarios(raw.scenarios, env.SCENARIO, help, result.platform)
     if (measuredScenes(env.SCENARIO).length && raw.visual) {
       result.visual = {}
       for (const name of measuredScenes(env.SCENARIO)) {

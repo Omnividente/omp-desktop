@@ -1,5 +1,7 @@
 // Manual-only route. Browser input is delivered by the owned CDP/X11 transport.
-// Runtime probes observe DOM/events only; never inject Tauri calls, key events or focus.
+// Never inject Tauri calls or key/activation events. On WebView2 ONLY, acquire
+// the exact button by programmatic focus as an explicit test setup; this is NOT
+// evidence of keyboard traversal. All measured key and pointer actions stay native.
 import { readdir } from 'node:fs/promises'
 import { readEvidence } from './evidence.mjs'
 import { requireThat, until } from './host.mjs'
@@ -11,16 +13,67 @@ const caption = monitor + ' .terminal-monitor-caption'
 const button = caption + ' > button.terminal-monitor-swap'
 const q = css => `document.querySelector(${JSON.stringify(css)})`
 const held = '__ompSmokeMonitorKey'
+const nodes = '__ompSmokeMonitorNodes'
+const setup = '__ompSmokeMonitorFocusSetup'
 const labels = ['activealpha' + 'a'.repeat(69), 'w'.repeat(80)]
+// Exactly one connected, enabled, hit-testable button of the retained pair.
+// One focus call, no fallback or activation. Keep observing role classes until
+// the caller rechecks the same pane trees and exact raw receiver receipts.
+export function windowsFocusSetupExpression(from, to) {
+  return `(() => {
+    if (Object.hasOwn(window, '${setup}')) return false
+    const a = window.${nodes}?.[${from - 1}]?.[0], p = window.${nodes}?.[${to - 1}]?.[0]
+    const b = ${q(button)}, label = ${JSON.stringify('Work here, monitor ' + labels[from - 1])}
+    const roles = (el, cls = el.className) => {
+      const flags = cls.split(/\\s+/)
+      return flags.includes('is-active') === (el === a) && flags.includes('is-monitor') === (el === p)
+    }
+    const valid = () => {
+      if (!document.hasFocus() || !a?.isConnected || !p?.isConnected || a === p ||
+          !roles(a) || !roles(p) || document.querySelectorAll('.terminal-pane.is-active').length !== 1 ||
+          document.querySelectorAll('.terminal-pane.is-monitor').length !== 1 ||
+          ${q(pane(from))} !== a || ${q(pane(to))} !== p ||
+          !(b instanceof HTMLButtonElement) || !b.isConnected ||
+          document.querySelectorAll('${button}').length !== 1 || ${q(button)} !== b ||
+          b.closest('.terminal-pane') !== p || b.matches(':disabled') ||
+          b.closest('[inert], [hidden], [aria-hidden=true], [aria-disabled=true]') ||
+          b.getAttribute('aria-label') !== label || b.title !== label || b.textContent.trim() !== 'Work here') return false
+      for (let node=b; node; node=node.parentElement) {
+        const style = getComputedStyle(node)
+        if (style.visibility !== 'visible' || style.display === 'none' || !(Number(style.opacity) > 0)) return false
+      }
+      const r = b.getBoundingClientRect()
+      return b.getClientRects().length > 0 && r.width > 0 && r.height > 0 &&
+        r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+        b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    }
+    if (!valid()) return false
+    let changed = false
+    const check = records => { if (records.some(r => !roles(r.target, r.oldValue ?? ''))) changed = true }
+    const observer = new MutationObserver(check)
+    for (const el of [a,p]) observer.observe(el,{attributes:true,attributeFilter:['class'],attributeOldValue:true})
+    try { b.focus({preventScroll:true}) } catch { observer.disconnect(); return false }
+    if (!valid() || document.activeElement !== b) { observer.disconnect(); return false }
+    window.${setup} = { finish: () => {
+      check(observer.takeRecords()); observer.disconnect(); delete window.${setup}
+      return !changed && valid() && document.activeElement === b
+    } }
+    return true
+  })()`
+}
+export const finishWindowsFocusSetup = `window.${setup}?.finish() === true`
+
 export async function exerciseSwap({ file, root, host, startTab, click, wait, record, focused, capture, stop }) {
   const ids = [await startTab(1), await startTab(2)]
   const read = (name, limit) => readEvidence(file(name), limit)?.toString('latin1')
   const pids = ids.map(id => read('pid-' + id, 16))
   requireThat(ids[0] !== ids[1] && pids.every(pid => /^[1-9][0-9]{0,9}\n$/.test(pid)) && pids[0] !== pids[1], 'swap-identity')
   const seen = ['', '']
+  requireThat(['WebView2', 'WebKitGTK'].includes(host.engine), 'swap-focus-setup')
+  const programmatic = host.engine === 'WebView2'
+  let focusSetups = 0
   // The product has no public DOM terminal ID. Retain the actual pane, host,
   // xterm root and textarea objects; independently bind each index to its PID through input.
-  const nodes = '__ompSmokeMonitorNodes'
   const snapshot = `[...document.querySelectorAll('.terminal-stack > .terminal-pane')].map(p =>
     [p, ...['.terminal-host','.terminal-host .xterm','.terminal-host .xterm-helper-textarea'].map(css =>
       p.querySelectorAll(css).length === 1 ? p.querySelector(css) : null)])`
@@ -72,16 +125,28 @@ export async function exerciseSwap({ file, root, host, startTab, click, wait, re
         b.textContent.trim() === 'Work here' && ${focus ? focused : 'true'}
     })()`)
   }
-  async function focusButton() {
+  async function focusButton(from, to) {
+    if (programmatic) {
+      // Windows-only setup: do not click static text, issue Tab, or retry focus.
+      await split(from, to)
+      await proof()
+      requireThat(await host.evaluate(windowsFocusSetupExpression(from, to)), 'swap-focus-setup')
+      await split(from, to)
+      await proof()
+      requireThat(await host.evaluate(finishWindowsFocusSetup), 'swap-focus-setup')
+      focusSetups++
+      return
+    }
     // The noninteractive caption text immediately precedes the action. A real click
     // establishes the sequential focus origin; a trusted Tab must land on the action.
     await click(caption + ' > strong')
     await host.swapKey('Tab')
     await wait('swap-key', `document.hasFocus() && document.activeElement === ${q(button)}`)
+    focusSetups++
   }
   async function swap(from, to, key) {
     await split(from, to)
-    await focusButton()
+    await focusButton(from, to)
     const value = key === 'Space' ? ' ' : key
     requireThat(await host.evaluate(`(() => {
       if (Object.hasOwn(window, '${held}')) return false
@@ -117,7 +182,7 @@ export async function exerciseSwap({ file, root, host, startTab, click, wait, re
 
   async function retargetedRepeat() {
     await split(1, 2)
-    await focusButton()
+    await focusButton(1, 2)
     // Register before the product's per-held-key window capture is installed.
     // The guard may stop an observed repeat/release before document capture.
     requireThat(await host.evaluate(`(() => {
@@ -250,7 +315,8 @@ export async function exerciseSwap({ file, root, host, startTab, click, wait, re
   await stop()
   await proof()
   record('swap-closed')
-  return { interactiveReceiverStarts: 2, stableReceiverIdPidPairs: 2, stablePaneHostTrees: 2, calibratedRawPtys: 2, trustedRepeatEnter: true,
+  requireThat(focusSetups === 3, 'swap-focus-setup')
+  return { focusSetup: programmatic ? 'programmatic-webview-focus' : 'trusted-caption-tab', interactiveReceiverStarts: 2, stableReceiverIdPidPairs: 2, stablePaneHostTrees: 2, calibratedRawPtys: 2, trustedRepeatEnter: true,
     trustedRepeatSpace: true, retargetedRepeatCancelled: true, freshKeysAfterCancel: true, compactLongCaption: true, distinctTitles: true, trustedPointerSwaps: 2, oneSwapPerRelease: true, previewInert: true, exactInputBoth: true,
     ordinarySelectionPreserved: true, gracefulReceiverExits: 2 }
 }
