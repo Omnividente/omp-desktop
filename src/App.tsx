@@ -539,6 +539,7 @@ function App() {
   const [recentlyClosedOpen, setRecentlyClosedOpen] = useState(false)
   const closedSavedTabSequenceRef = useRef(0)
   const latestCloseAttempt = useRef(new Map<string, number>())
+  const [pendingTabClosePrompts, setPendingTabClosePrompts] = useState(0)
   const [savedCloseCount, setSavedCloseCount] = useState(0)
   // A saved close can receive pty-exit before the native close acknowledgement.
   // Keep the first exit for replay only if the tab has to stay open.
@@ -4720,15 +4721,20 @@ function App() {
           })
       }
       if (target.status === "running") {
+        setPendingTabClosePrompts((count) => count + 1)
         void confirm(t(lang, "stopAndCloseConfirm"), {
           title: target.label,
           kind: "warning",
-        }).then(
-          (shouldClose) => {
-            if (shouldClose) close()
-          },
-          (error) => showError(errorMessage(error, lang)),
-        )
+        })
+          .then(
+            (shouldClose) => {
+              if (shouldClose) close()
+            },
+            (error) => showError(errorMessage(error, lang)),
+          )
+          .finally(() => {
+            if (mountedRef.current) setPendingTabClosePrompts((count) => count - 1)
+          })
       } else {
         close()
       }
@@ -6183,6 +6189,7 @@ function App() {
         <TerminalWorkspace
           activeTabId={activeTabId}
           focusRequest={terminalFocusRequest}
+          monitorSwapBlocked={pendingTabClosePrompts > 0 || savedCloseCount > 0}
           language={lang}
           completedAnswersExpandFill={payload.settings.completedAnswersExpandFill}
           terminalFontFamily={payload.settings.terminalFontFamily}

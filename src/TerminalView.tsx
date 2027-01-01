@@ -109,7 +109,7 @@ function canFocusTerminal(explicitlyRequested = false): boolean {
   // Do not let delayed recovery or attachment take focus from workspace controls.
   return (
     !document.querySelector('.terminal-tab-picker, [aria-modal="true"]') &&
-    !document.activeElement?.closest(".terminal-buffer-find") &&
+    !document.activeElement?.closest(".terminal-buffer-find, .terminal-monitor-swap") &&
     (explicitlyRequested ||
       !document.activeElement?.closest(
         ".terminal-meta, .terminal-previous-tab, .terminal-output-mark, .terminal-tab-picker-trigger, .terminal-visible-block-copy",

@@ -863,7 +863,7 @@ it("does not take focus from open tab search during attachment, activation or de
   }
 })
 
-it("keeps the previous-tab control focused through passive reactivation and delayed attachment", async () => {
+async function checkControlFocus(control: string) {
   const attachment = await vi.mocked(attachTerminal).mock.results[0].value
   let finishAttachment!: (value: typeof attachment) => void
   vi.mocked(attachTerminal).mockReturnValueOnce(
@@ -874,7 +874,7 @@ it("keeps the previous-tab control focused through passive reactivation and dela
   const frames: FrameRequestCallback[] = []
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback))
   const previous = document.createElement("button")
-  previous.className = "terminal-previous-tab"
+  previous.className = control
   document.body.appendChild(previous)
   const pending = { ...tab, id: "previous-tab-pending" }
   const render = (active: boolean, sequence: number) =>
@@ -907,13 +907,26 @@ it("keeps the previous-tab control focused through passive reactivation and dela
     await flush()
     expect(document.activeElement).toBe(previous)
     expect(terminalState.focus).not.toHaveBeenCalled()
+    if (control === "terminal-monitor-swap") {
+      // A stale explicit request must not take a held activation into xterm.
+      await act(async () => render(true, 2))
+      await flush()
+      expect(document.activeElement).toBe(previous)
+      expect(terminalState.focus).not.toHaveBeenCalled()
+      previous.remove() // A successful workspace swap removes the old caption.
+    }
     await act(async () => render(true, 3))
     await flush()
     expect(document.activeElement).toBe(container.querySelector(".mock-terminal-input"))
   } finally {
     previous.remove()
   }
-})
+}
+
+it("keeps the previous-tab control focused through passive reactivation and delayed attachment", () =>
+  checkControlFocus("terminal-previous-tab"))
+it("keeps terminal-monitor-swap focused until a released action removes its caption", () =>
+  checkControlFocus("terminal-monitor-swap"))
 
 it.each(["linux", "windows"] as const)(
   "does not take modal input focus when a delayed %s attachment finishes",
