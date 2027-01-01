@@ -6,6 +6,19 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
 fn main() -> io::Result<()> {
+    // Opt-in actor witness, before argument/cwd/TTY validation. Version and
+    // catalog probes normally have neither a Desktop session ID nor a TTY.
+    if matches!(env::var("NATIVE_COPY_WITNESS").as_deref(), Ok("1"))
+        && (env::var_os("TERM_SESSION_ID").is_some()
+            || io::stdin().is_terminal() || io::stdout().is_terminal() || io::stderr().is_terminal())
+    {
+        let root = PathBuf::from(env::var_os("NATIVE_FIXTURE").unwrap());
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(root.join("copy-actor"))?
+            .write_all(b"P")?;
+    }
     if matches!(env::args().nth(1).as_deref(), Some("--version" | "-v")) {
         println!("19.7.0"); // CLI compatibility probe, not a measured runtime version.
         return Ok(());

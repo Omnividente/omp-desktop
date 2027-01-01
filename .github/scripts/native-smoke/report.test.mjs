@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { beginScenario, cleanSteps, completeScenarios, finalize, identity, save } from './report.mjs'
+import { beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, finalize, identity, save } from './report.mjs'
 import { regions, geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
@@ -21,12 +21,18 @@ const ihdr = chunk('IHDR', Buffer.from('00000190000000280802000000', 'hex'))
 const idat = chunk('IDAT', deflateSync(Buffer.alloc(40 * 1201)))
 const iend = chunk('IEND', Buffer.alloc(0))
 const png = Buffer.concat([header, ihdr, idat, iend])
+const sampleHelp = 'A public synthetic warning.'
+const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 const plans = {
+  SessionCopy: ['SessionCopy'],
   all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
   Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
+  SessionCopy: { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
+    mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
+    interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help: sampleHelp },
   Interface: { sizes: [{ width: 1040, height: 710 }, { width: 1400, height: 880 }] },
   Sessions: { selection: 'Cobalt report', results: 1 },
   Markdown: { heading: true, fencedCode: true, table: true, clipboard: true },
@@ -44,7 +50,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -66,6 +72,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
+    if (name === 'SessionCopy') steps.push(...copySteps.map(step => ({ step })))
     if (name === 'Settings' || name === 'SettingsFonts') steps.push({ step: 'saved-on-disk' })
     const captures = name === 'Interface' && requested === 'all'
       ? [...images.Interface, 'ru-light-1040.png', 'zh-dark-1400.png'] : images[name] ?? []
@@ -80,7 +87,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   save(log, steps)
   save(path, result)
   const finish = (outcome = 'success') => {
-    const final = finalize(env, outcome)
+    const final = finalize(env, outcome, () => sampleHelp)
     const json = readFileSync(path, 'utf8'), trace = readFileSync(log, 'utf8')
     assert.deepEqual(JSON.parse(json), final)
     assert.doesNotMatch(json + trace, /running|private/)
@@ -186,6 +193,45 @@ test('SettingsFonts cannot publish a positive receipt after interruption or miss
     assert.equal(final.status, 'failed')
     assert.deepEqual(final.scenarios.SettingsFonts, { status: 'failed' })
   }
+})
+
+test('SessionCopy accepts only the English source literal once, without executing product code', () => {
+  const prop = '    sessionCopyHelp:\n      "' + sampleHelp + '",\n'
+  const source = '  en: {\n' + prop + '  },\n'
+  assert.equal(copyHelpFromSource(source + '  zh: {\n' + prop + '  },\n'), sampleHelp)
+  for (const bad of [source + source, source.replace(prop, prop + prop), source.replace('en:', 'zh:'),
+    source.replace(sampleHelp, ' '), source.replace(sampleHelp, 'a\\nb'), source.replace(sampleHelp, 'x'.repeat(701))]) {
+    assert.throws(() => copyHelpFromSource(bad))
+  }
+})
+
+test('SessionCopy is manual only; ordered pre-confirm, committed, zero-actor and positive-control phases are mandatory', t => {
+  const { result, steps } = fixture(t, 'SessionCopy')
+  for (const requested of Object.keys(plans).filter(name => name !== 'SessionCopy')) {
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'SessionCopy'), /scenario-contract/)
+  }
+  for (const step of copySteps) {
+    const row = steps.find(row => row.step === step)
+    for (const trace of [steps.filter(item => item !== row), [row, ...steps.filter(item => item !== row)], [...steps, row]]) {
+      assert.equal(completeScenarios(result, trace), false)
+    }
+  }
+})
+
+test('SessionCopy never publishes partial or unbound proof', t => {
+  for (const patch of [{ confirmClicks: 2 }, { interactiveReceiverEntriesDuringCopy: 1 }, { separateControlEntries: 0 },
+    { newCopies: 0 }, { artifactCopied: false }, { sourceIntact: false }, { mediaReferenceRetained: false },
+    { workingDirectoryUnchanged: false }, { sharedBlobIntact: false }, { help: 'private' }, { extra: 'private' }]) {
+    const { path, result, finish } = fixture(t, 'SessionCopy')
+    Object.assign(result.scenarios.SessionCopy, patch)
+    save(path, result)
+    assert.deepEqual(finish().final.scenarios.SessionCopy, { status: 'failed' })
+  }
+  const { finish } = fixture(t, 'SessionCopy')
+  assert.deepEqual(finish('cancelled').final.scenarios.SessionCopy, { status: 'failed' })
+  const other = fixture(t, 'SessionCopy')
+  rmSync(join(other.evidence, 'session-copy-warning.png'))
+  assert.deepEqual(other.finish().final.scenarios.SessionCopy, { status: 'failed' })
 })
 
 test('unknown modes, including prototype names, never select a scenario', () => {
