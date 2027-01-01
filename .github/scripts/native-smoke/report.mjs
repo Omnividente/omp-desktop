@@ -9,10 +9,14 @@ import { crc32, inflateSync } from 'node:zlib'
 import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
-const scenarioNames = [...all, 'SettingsFonts', 'SessionCopy']
-const plans = { all, SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
+const scenarioNames = [...all, 'SettingsFonts', 'SessionCopy', 'ProviderSettings']
+const plans = { all, ProviderSettings: ['ProviderSettings'], SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
   ArchiveEnter: ['Sessions', 'Resume'], Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
   Navigation: ['Navigation'], Terminal: ['Terminal'] }
+
+export function terminalProgram(requested) {
+  return requested === 'ProviderSettings' ? 'synthetic offline metadata receiver' : 'synthetic offline PTY receiver'
+}
 
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 
@@ -63,6 +67,13 @@ export function completeScenarios({ requested, scenarios }, steps) {
     if (route.at(-1) === 'complete') route.pop()
     if (!isDeepStrictEqual(route, ['fixture', 'launch', 'Settings', 'extension-jump-verified', 'saved-on-disk', 'Settings-passed'])) return false
     return isDeepStrictEqual(Object.keys(scenarios), ['Settings']) && scenarios.Settings?.status === 'passed'
+  }
+  if (requested === 'ProviderSettings') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture','launch','ProviderSettings','model-policy','provider-labels',
+      'saved-on-disk','policy-reopened','metadata-checked','ProviderSettings-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), ['ProviderSettings']) && scenarios.ProviderSettings?.status === 'passed'
   }
   if (requested === 'SettingsFonts') {
     const route = steps.map(row => row?.step)
@@ -118,6 +129,7 @@ const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-inval
   ambiguous-page webview-target cdp-timeout cdp-command webview-evaluation webview-version click-target unsupported-key
   webkit-listener wry-session desktop-child webkit-library gtk-ready gtk-window gtk-element gtk-foreground shutdown
   desktop-shutdown localized-layout geometry copy-help copy-select copy-disk copy-actor copy-status
+  model-policy provider-labels policy-reopened metadata-checked
   copy-warning copy-before-confirm copy-persisted copy-no-actor copy-control`.split(/\s+/))
 
 export function failureCode(message) {
@@ -147,6 +159,9 @@ export function cleanSteps(raw) {
 }
 
 const observations = {
+  ProviderSettings: { language: 'en', orderedRoleReadOnly: true, explicitEmpty: true, authErrorModels: 1,
+    disabledModels: 1, missingModels: 0, saveClicks: 1, restarted: true, settingPersisted: true,
+    immutablePolicyFiles: true, metadataOnly: true },
   SessionCopy: { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1 },
@@ -180,7 +195,7 @@ function expectedObservation(name, requested) {
 
 function cleanScenarios(raw, requested, help) {
   const scenarios = {}
-  for (const name of ['SessionCopy', 'SettingsFonts'].includes(requested) ? [requested] : all) {
+  for (const name of ['SessionCopy', 'SettingsFonts', 'ProviderSettings'].includes(requested) ? [requested] : all) {
     const item = raw?.[name]
     if (!item) continue
     if (item.status !== 'passed') {
@@ -193,7 +208,7 @@ function cleanScenarios(raw, requested, help) {
       scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
       continue
     }
-    if (name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
+    if (name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
       (name === requested && ['Settings', 'Markdown'].includes(name))) {
       const expected = { status: 'passed', ...expectedObservation(name, requested) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
@@ -213,6 +228,7 @@ function cleanScenarios(raw, requested, help) {
 }
 
 const captures = {
+  ProviderSettings: ['provider-settings.png'],
   SessionCopy: ['session-copy-warning.png'],
   Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
@@ -297,9 +313,9 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
   const report = readJson(path), trace = readJson(log)
   const raw = report.data, steps = cleanSteps(trace.data)
   const result = { ...identity(env), status: 'failed', scenarios: {}, screenshots: [],
-    terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope' }
+    terminalProgram: terminalProgram(env.SCENARIO), updater: 'out-of-scope' }
   let brokenCapture = false
-  for (const image of env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : images) {
+  for (const image of env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : images) {
     const capture = join(evidence, image)
     let bytes
     try {
@@ -358,6 +374,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     }
     if (env.SCENARIO === 'Settings' && result.scenarios.Settings) result.scenarios.Settings = { status: 'failed' }
     if (env.SCENARIO === 'Markdown' && result.scenarios.Markdown) result.scenarios.Markdown = { status: 'failed' }
+    if (result.scenarios.ProviderSettings) result.scenarios.ProviderSettings = { status: 'failed' }
     if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }
     if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
     result.failure = failure

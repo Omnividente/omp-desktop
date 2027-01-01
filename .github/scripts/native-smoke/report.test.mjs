@@ -24,12 +24,16 @@ const png = Buffer.concat([header, ihdr, idat, iend])
 const sampleHelp = 'A public synthetic warning.'
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 const plans = {
+  ProviderSettings: ['ProviderSettings'],
   SessionCopy: ['SessionCopy'],
   all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
   Sessions: ['Sessions', 'Resume'], ArchiveEnter: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'], Interface: ['Interface'],
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
+  ProviderSettings: { language: 'en', orderedRoleReadOnly: true, explicitEmpty: true, authErrorModels: 1,
+    disabledModels: 1, missingModels: 0, saveClicks: 1, restarted: true, settingPersisted: true,
+    immutablePolicyFiles: true, metadataOnly: true },
   SessionCopy: { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help: sampleHelp },
@@ -50,7 +54,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -64,7 +68,8 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   mkdirSync(diagnostics)
   const path = join(evidence, 'result.json'), log = join(diagnostics, 'steps.json')
   const result = { ...identity(env), status: 'passed', scenarios: {}, screenshots: [],
-    binarySha256: 'c'.repeat(64), terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope',
+    binarySha256: 'c'.repeat(64), terminalProgram: requested === 'ProviderSettings'
+      ? 'synthetic offline metadata receiver' : 'synthetic offline PTY receiver', updater: 'out-of-scope',
     ...platform === 'Linux' ? { engine: 'WebKitGTK', version: '2.50.4-0ubuntu0.24.04.1' } : { engine: 'WebView2', version: '142.0.3100.4' } }
   if (measuredScenes(requested).length) result.visual = Object.fromEntries(measuredScenes(requested).map(name =>
     [name, { width: 400, height: 40, boxes: regions[name].map((_, i) => [120 * i, 0, 100, 30]) }]))
@@ -78,6 +83,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
     }
     if (requested === 'Settings') steps.push({ step: 'extension-jump-verified' })
     if (requested === 'Markdown' && name === 'Markdown') steps.push({ step: 'markdown-focus-verified' })
+    if (name === 'ProviderSettings') steps.push(...['model-policy','provider-labels','saved-on-disk','policy-reopened','metadata-checked'].map(step => ({ step })))
     if (name === 'SessionCopy') steps.push(...copySteps.map(step => ({ step })))
     if (name === 'Settings' || name === 'SettingsFonts') steps.push({ step: 'saved-on-disk' })
     const captures = name === 'Interface' && requested === 'all'
@@ -211,6 +217,46 @@ test('explicit Settings requires the exact keyboard handoff, unchanged settings 
     assert.equal(completeScenarios(result, trace), false)
   }
   assert.deepEqual(finish('failure').final.scenarios.Settings, { status: 'failed' })
+})
+
+test('ProviderSettings rejects unexpected actor or mutation commands and missing evidence', async () => {
+  const { allowedAudit } = await import('./provider-settings.mjs')
+  const rows = ['version','path','config-json','config-text','usage','agents-empty','models-refresh']
+  assert.equal(allowedAudit(rows.join('\n')+'\n'), true)
+  for (const bad of [rows.slice(0,-1), [...rows,'forbidden-pty'], [...rows,'forbidden-command'], [...rows,'config-set']])
+    assert.equal(allowedAudit(bad.join('\n')+'\n'), false)
+})
+
+test('ProviderSettings reports metadata, not PTY; other receipt labels remain exactly unchanged', t => {
+  const valid = fixture(t, 'ProviderSettings')
+  assert.equal(valid.finish().final.terminalProgram, 'synthetic offline metadata receiver')
+  const obsolete = fixture(t, 'ProviderSettings')
+  obsolete.result.terminalProgram = 'synthetic offline PTY receiver'
+  save(obsolete.path, obsolete.result)
+  const { final } = obsolete.finish()
+  assert.equal(final.status, 'failed')
+  assert.equal(final.terminalProgram, 'synthetic offline metadata receiver')
+  assert.deepEqual(final.scenarios.ProviderSettings, { status: 'failed' })
+  for (const requested of Object.keys(plans).filter(name => name !== 'ProviderSettings')) {
+    const old = fixture(t, requested)
+    assert.equal(old.finish().final.terminalProgram, 'synthetic offline PTY receiver')
+  }
+})
+
+test('ProviderSettings is bound to the exact ordered route and all measured outcomes', t => {
+  const valid = fixture(t, 'ProviderSettings')
+  assert.equal(valid.finish().final.status, 'passed')
+  for (const requested of Object.keys(plans).filter(key => key !== 'ProviderSettings'))
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'ProviderSettings'), /scenario-contract/)
+  for (const mutate of [proof => delete proof.explicitEmpty, proof => { proof.authErrorModels = 0 },
+    proof => { proof.metadataOnly = false }, proof => { proof.other = true }]) {
+    const { result, path, finish } = fixture(t, 'ProviderSettings')
+    mutate(result.scenarios.ProviderSettings); save(path, result)
+    assert.deepEqual(finish().final.scenarios.ProviderSettings, { status: 'failed' })
+  }
+  const short = fixture(t, 'ProviderSettings')
+  save(short.log, short.steps.filter(row => row.step !== 'metadata-checked'))
+  assert.deepEqual(short.finish().final.scenarios.ProviderSettings, { status: 'failed' })
 })
 
 test('SettingsFonts is opt-in; its exact typed receipt and ordered disk proof are required', t => {
