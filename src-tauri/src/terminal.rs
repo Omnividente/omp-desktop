@@ -5868,6 +5868,14 @@ fn feed_runtime_lines<F>(
     }
 }
 
+fn runtime_retry_keeps_active(value: &Value, message: &Value) -> bool {
+    message
+        .pointer("/retryRecovery/status")
+        .and_then(Value::as_str)
+        == Some("recovered")
+        || crate::sessions::is_continued_assistant_error(value)
+}
+
 fn activity_from_value(value: &Value) -> Option<&'static str> {
     match value.get("type").and_then(Value::as_str)? {
         "message" => {
@@ -5876,10 +5884,6 @@ fn activity_from_value(value: &Value) -> Option<&'static str> {
                 Some("user" | "toolResult" | "tool") => Some("thinking"),
                 Some("assistant") => {
                     let stop_reason = message.get("stopReason").and_then(Value::as_str);
-                    let retry_recovered = message
-                        .pointer("/retryRecovery/status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|status| status == "recovered");
                     let has_tool_call = message
                         .get("content")
                         .and_then(Value::as_array)
@@ -5895,7 +5899,7 @@ fn activity_from_value(value: &Value) -> Option<&'static str> {
                         matches!(reason, "toolUse" | "tool_call" | "function_call")
                     }) || (stop_reason.is_none() && has_tool_call);
                     Some(if stop_reason == Some("error") {
-                        if retry_recovered {
+                        if runtime_retry_keeps_active(value, message) {
                             "thinking"
                         } else {
                             "error"
@@ -5935,10 +5939,7 @@ fn runtime_error_message(value: &Value) -> Option<String> {
     let message = value.get("message").unwrap_or(value);
     if message.get("role").and_then(Value::as_str) != Some("assistant")
         || message.get("stopReason").and_then(Value::as_str) != Some("error")
-        || message
-            .pointer("/retryRecovery/status")
-            .and_then(Value::as_str)
-            .is_some_and(|status| status == "recovered")
+        || runtime_retry_keeps_active(value, message)
     {
         return None;
     }
@@ -11233,6 +11234,91 @@ mod tests {
         .expect("recovered model turn should keep runtime active");
         assert_eq!(recovered.activity.as_deref(), Some("thinking"));
         assert!(recovered.error_message.is_none());
+    }
+
+    #[test]
+    fn runtime_recognizes_only_recorded_continued_partial_text() {
+        use serde_json::json;
+
+        let record = json!({"type":"message","message":{
+            "role":"assistant","stopReason":"error","errorMessage":"stream closed",
+            "retryRecovery":{"kind":"auto-retry","status":"continued","attempt":1},
+            "content":[{"type":"thinking","thinking":"synthetic"},{"type":"text","text":"part"},
+                {"type":"redactedThinking","data":"unused"},
+                {"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}]
+        }});
+        let parse = |row: &serde_json::Value| {
+            runtime_event_from_line("terminal", row.to_string().as_bytes()).unwrap()
+        };
+        let event = parse(&record);
+        assert_eq!(event.kind, PtyRuntimeEventKind::Activity);
+        assert_eq!(event.activity.as_deref(), Some("thinking"));
+        assert!(event.error_message.is_none());
+        assert!(!event.saved_answer);
+
+        let mut nel = record.clone();
+        nel["message"]["content"] = json!([{"type":"text","text":"\u{0085}"}]);
+        let event = parse(&nel);
+        assert_eq!(event.kind, PtyRuntimeEventKind::Activity);
+        assert_eq!(event.activity.as_deref(), Some("thinking"));
+        assert!(event.error_message.is_none());
+        assert!(!event.saved_answer);
+
+        let assert_error = |row: &serde_json::Value| {
+            let event = parse(row);
+            assert_eq!(event.kind, PtyRuntimeEventKind::ModelError);
+            assert_eq!(event.activity.as_deref(), Some("error"));
+            assert_eq!(event.error_message.as_deref(), Some("stream closed"));
+            assert!(!event.saved_answer);
+        };
+        for (field, invalid) in [
+            ("kind", json!("manual")),
+            ("status", json!("superseded")),
+            ("status", json!("unknown")),
+            ("attempt", json!(null)),
+            ("attempt", json!(0)),
+            ("attempt", json!(-1)),
+            ("attempt", json!(1.5)),
+            ("attempt", json!("1")),
+        ] {
+            let mut row = record.clone();
+            row["message"]["retryRecovery"][field] = invalid;
+            assert_error(&row);
+        }
+        let mut row = record.clone();
+        row["message"]
+            .as_object_mut()
+            .unwrap()
+            .remove("retryRecovery");
+        assert_error(&row);
+        for block in [
+            "toolCall",
+            "tool_use",
+            "function_call",
+            "anthropicServerTool",
+            "image",
+            "other",
+        ] {
+            let mut row = record.clone();
+            row["message"]["content"][0] = json!({"type":block});
+            assert_error(&row);
+        }
+        for content in [
+            json!("part"),
+            json!([]),
+            json!([{"type":"text","text":" "}]),
+            json!([{"type":"text","text":"\u{feff}"}]),
+        ] {
+            let mut row = record.clone();
+            row["message"]["content"] = content;
+            assert_error(&row);
+        }
+        let mut row = record.clone();
+        row["message"]["content"][0] = json!({"type":"text","text":false});
+        assert_error(&row);
+        let mut other = record;
+        other["message"]["role"] = json!("toolResult");
+        assert_eq!(parse(&other).kind, PtyRuntimeEventKind::Activity);
     }
 
     #[test]
