@@ -9,8 +9,8 @@ import { crc32, inflateSync } from 'node:zlib'
 import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
-const scenarioNames = [...all, 'SettingsFonts', 'SessionCopy', 'ProviderSettings']
-const plans = { all, ProviderSettings: ['ProviderSettings'], SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
+const scenarioNames = [...all, 'TerminalMonitorSwap', 'SettingsFonts', 'SessionCopy', 'ProviderSettings']
+const plans = { all, TerminalMonitorSwap: ['TerminalMonitorSwap'], ProviderSettings: ['ProviderSettings'], SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
   ArchiveEnter: ['Sessions', 'Resume'], Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
   Navigation: ['Navigation'], Terminal: ['Terminal'] }
 
@@ -48,6 +48,13 @@ export function beginScenario(result, name) {
 export function completeScenarios({ requested, scenarios }, steps) {
   if (typeof requested !== 'string' || !Object.hasOwn(plans, requested) || !scenarios || typeof scenarios !== 'object' || Array.isArray(scenarios)) return false
   const expected = plans[requested]
+  if (requested === 'TerminalMonitorSwap') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture','launch','TerminalMonitorSwap','swap-calibrated','swap-layout','swap-retargeted','swap-enter',
+      'swap-space','swap-pointer','swap-normal','swap-closed','TerminalMonitorSwap-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), expected) && scenarios.TerminalMonitorSwap?.status === 'passed'
+  }
   if (requested === 'ArchiveEnter') {
     const route = steps.map(row => row?.step)
     if (route.at(-1) === 'complete') route.pop()
@@ -117,6 +124,7 @@ export function save(path, data) {
 
 const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-invalid result-missing diagnostics-invalid
   scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
+  swap-identity swap-wire swap-split swap-key swap-calibrated swap-layout swap-retarget-key swap-retargeted swap-enter swap-space swap-pointer swap-normal swap-closed
   nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
   extension-jump-search extension-jump-anchor extension-jump-tab extension-jump-disk extension-jump-verified copy-focus markdown-focus-verified extension-jump-list
   archive-key archive-noop archive-unique-enter archive-reader archive-return archive-before-resume archive-actor archive-resume-control
@@ -159,6 +167,9 @@ export function cleanSteps(raw) {
 }
 
 const observations = {
+  TerminalMonitorSwap: { interactiveReceiverStarts: 2, stableReceiverIdPidPairs: 2, stablePaneHostTrees: 2, calibratedRawPtys: 2, trustedRepeatEnter: true,
+    trustedRepeatSpace: true, retargetedRepeatCancelled: true, freshKeysAfterCancel: true, compactLongCaption: true, distinctTitles: true, trustedPointerSwaps: 2, oneSwapPerRelease: true, previewInert: true, exactInputBoth: true,
+    ordinarySelectionPreserved: true, gracefulReceiverExits: 2 },
   ProviderSettings: { language: 'en', orderedRoleReadOnly: true, explicitEmpty: true, authErrorModels: 1,
     disabledModels: 1, missingModels: 0, saveClicks: 1, restarted: true, settingPersisted: true,
     immutablePolicyFiles: true, metadataOnly: true },
@@ -195,7 +206,7 @@ function expectedObservation(name, requested) {
 
 function cleanScenarios(raw, requested, help) {
   const scenarios = {}
-  for (const name of ['SessionCopy', 'SettingsFonts', 'ProviderSettings'].includes(requested) ? [requested] : all) {
+  for (const name of ['SessionCopy', 'SettingsFonts', 'ProviderSettings', 'TerminalMonitorSwap'].includes(requested) ? [requested] : all) {
     const item = raw?.[name]
     if (!item) continue
     if (item.status !== 'passed') {
@@ -208,7 +219,7 @@ function cleanScenarios(raw, requested, help) {
       scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
       continue
     }
-    if (name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
+    if (name === 'TerminalMonitorSwap' || name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
       (name === requested && ['Settings', 'Markdown'].includes(name))) {
       const expected = { status: 'passed', ...expectedObservation(name, requested) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
@@ -228,6 +239,7 @@ function cleanScenarios(raw, requested, help) {
 }
 
 const captures = {
+  TerminalMonitorSwap: ['monitor-swap-compact.png'],
   ProviderSettings: ['provider-settings.png'],
   SessionCopy: ['session-copy-warning.png'],
   Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
@@ -314,8 +326,9 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
   const raw = report.data, steps = cleanSteps(trace.data)
   const result = { ...identity(env), status: 'failed', scenarios: {}, screenshots: [],
     terminalProgram: terminalProgram(env.SCENARIO), updater: 'out-of-scope' }
+  const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   let brokenCapture = false
-  for (const image of env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : images) {
+  for (const image of env.SCENARIO === 'TerminalMonitorSwap' ? captures.TerminalMonitorSwap : env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : images) {
     const capture = join(evidence, image)
     let bytes
     try {
@@ -326,7 +339,8 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     }
     const name = image.slice(0, -4)
     const scene = measuredScenes(env.SCENARIO).includes(name) && raw?.visual?.[name]
-    const clean = bytes && cleanCapture(bytes, validScene(scene, name) && scene)
+    const sceneValid = validScene(scene, name)
+    const clean = bytes && (env.SCENARIO !== 'TerminalMonitorSwap' || (bound && sceneValid)) && cleanCapture(bytes, sceneValid && scene)
     if (!clean) {
       // Upload paths are explicit. Never leave damaged data under a published name.
       renameSync(capture, `${capture}.${randomUUID()}.invalid`)
@@ -337,7 +351,6 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
       result.screenshots.push(image)
     }
   }
-  const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   let help
   if (bound) {
     if (env.SCENARIO === 'SessionCopy') {
@@ -375,6 +388,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     if (env.SCENARIO === 'Settings' && result.scenarios.Settings) result.scenarios.Settings = { status: 'failed' }
     if (env.SCENARIO === 'Markdown' && result.scenarios.Markdown) result.scenarios.Markdown = { status: 'failed' }
     if (result.scenarios.ProviderSettings) result.scenarios.ProviderSettings = { status: 'failed' }
+    if (result.scenarios.TerminalMonitorSwap) result.scenarios.TerminalMonitorSwap = { status: 'failed' }
     if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }
     if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
     result.failure = failure

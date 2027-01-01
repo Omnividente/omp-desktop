@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, finalize, identity, save } from './report.mjs'
-import { regions, geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
+import { regions, manualRegions, geometry, measuredScenes, prepareMarkdown, validScene } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
 
@@ -21,9 +21,17 @@ const ihdr = chunk('IHDR', Buffer.from('00000190000000280802000000', 'hex'))
 const idat = chunk('IDAT', deflateSync(Buffer.alloc(40 * 1201)))
 const iend = chunk('IEND', Buffer.alloc(0))
 const png = Buffer.concat([header, ihdr, idat, iend])
+const compactName = 'monitor-swap-compact'
+const compactScene = { width:1280, height:820, boxes:[[790,100,119,17],[1180,95,70,26]] }
+const compactHeader = Buffer.alloc(13)
+compactHeader.writeUInt32BE(compactScene.width); compactHeader.writeUInt32BE(compactScene.height,4)
+compactHeader[8] = 8; compactHeader[9] = 2
+const compactPng = Buffer.concat([header, chunk('IHDR',compactHeader),
+  chunk('IDAT',deflateSync(Buffer.alloc(compactScene.height * (1 + 3 * compactScene.width)))), iend])
 const sampleHelp = 'A public synthetic warning.'
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 const plans = {
+  TerminalMonitorSwap: ['TerminalMonitorSwap'],
   ProviderSettings: ['ProviderSettings'],
   SessionCopy: ['SessionCopy'],
   all: ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal'],
@@ -31,6 +39,9 @@ const plans = {
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
+  TerminalMonitorSwap: { interactiveReceiverStarts: 2, stableReceiverIdPidPairs: 2, stablePaneHostTrees: 2, calibratedRawPtys: 2, trustedRepeatEnter: true,
+    trustedRepeatSpace: true, retargetedRepeatCancelled: true, freshKeysAfterCancel: true, compactLongCaption: true, distinctTitles: true, trustedPointerSwaps: 2, oneSwapPerRelease: true, previewInert: true, exactInputBoth: true,
+    ordinarySelectionPreserved: true, gracefulReceiverExits: 2 },
   ProviderSettings: { language: 'en', orderedRoleReadOnly: true, explicitEmpty: true, authErrorModels: 1,
     disabledModels: 1, missingModels: 0, saveClicks: 1, restarted: true, settingPersisted: true,
     immutablePolicyFiles: true, metadataOnly: true },
@@ -54,7 +65,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -72,7 +83,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
       ? 'synthetic offline metadata receiver' : 'synthetic offline PTY receiver', updater: 'out-of-scope',
     ...platform === 'Linux' ? { engine: 'WebKitGTK', version: '2.50.4-0ubuntu0.24.04.1' } : { engine: 'WebView2', version: '142.0.3100.4' } }
   if (measuredScenes(requested).length) result.visual = Object.fromEntries(measuredScenes(requested).map(name =>
-    [name, { width: 400, height: 40, boxes: regions[name].map((_, i) => [120 * i, 0, 100, 30]) }]))
+    [name, name === compactName ? structuredClone(compactScene) : { width: 400, height: 40, boxes: regions[name].map((_, i) => [120 * i, 0, 100, 30]) }]))
   const steps = [{ step: 'fixture' }, { step: 'launch' }]
   for (const name of plans[requested]) {
     beginScenario(result, name)
@@ -81,6 +92,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
       if (name === 'Sessions') steps.push({ step: 'archive-unique-enter' }, { step: 'archive-reader' })
       else steps.push({ step: 'archive-before-resume' }, { step: 'archive-resume-control' })
     }
+    if (name === 'TerminalMonitorSwap') steps.push(...['swap-calibrated','swap-layout','swap-retargeted','swap-enter','swap-space','swap-pointer','swap-normal','swap-closed'].map(step => ({ step })))
     if (requested === 'Settings') steps.push({ step: 'extension-jump-verified' })
     if (requested === 'Markdown' && name === 'Markdown') steps.push({ step: 'markdown-focus-verified' })
     if (name === 'ProviderSettings') steps.push(...['model-policy','provider-labels','saved-on-disk','policy-reopened','metadata-checked'].map(step => ({ step })))
@@ -90,7 +102,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
       ? [...images.Interface, 'ru-light-1040.png', 'zh-dark-1400.png'] : images[name] ?? []
     for (const image of captures) {
       result.screenshots.push(image)
-      save(join(evidence, image), png)
+      save(join(evidence, image), image === compactName + '.png' ? compactPng : png)
     }
     result.scenarios[name] = { status: 'passed', ...observed[name],
       ...(requested === 'ArchiveEnter' && name === 'Sessions' ? { trustedEnters: 4, emptyNoOp: true, noMatchNoOp: true, ambiguousNoOp: true, exactReaderPath: true } : {}),
@@ -669,4 +681,101 @@ test('native diagnostics finalizer retains sanitized primary detail and valid pr
   assert.deepEqual(trace.slice(-3), [row, { step: 'cleanup-failure' }, { step: 'smoke-timeout' }])
   assert.deepEqual(final.screenshots, result.screenshots)
   assert.deepEqual(readFileSync(join(evidence, 'markdown.png')), png)
+})
+
+test('monitor swap rejects missing or contaminated evidence on both platforms', t => {
+  for (const os of ['Linux', 'Windows']) {
+    for (const field of [...Object.keys(observed.TerminalMonitorSwap), 'private']) {
+      const { result, path, finish } = fixture(t, 'TerminalMonitorSwap', os)
+      result.scenarios.TerminalMonitorSwap[field] = field === 'private' ? 'private' : undefined
+      save(path, result)
+      assert.deepEqual(finish().final.scenarios, { TerminalMonitorSwap: { status: 'failed' } })
+    }
+    const { steps, result, finish } = fixture(t, 'TerminalMonitorSwap', os)
+    assert.equal(finish().final.status, 'passed')
+    for (const mark of steps.filter(e => e.step.startsWith('swap-'))) {
+      assert.equal(completeScenarios(result, steps.filter(e => e !== mark)), false)
+      assert.equal(completeScenarios(result, [...steps.slice(0,-2), mark, ...steps.slice(-2)]), false)
+    }
+  }
+})
+
+test('manual compact split evidence is bound and does not modify default visual scenes', t => {
+  assert.deepEqual(measuredScenes('all'), Object.keys(regions))
+  assert.equal(Object.hasOwn(regions, compactName), false)
+  assert.deepEqual(measuredScenes('Navigation'), [])
+  assert.deepEqual(measuredScenes('TerminalMonitorSwap'), [compactName])
+  assert.equal(manualRegions[compactName].length, 2)
+  assert.equal(validScene(compactScene, compactName), true)
+  const { final } = fixture(t,'TerminalMonitorSwap').finish()
+  assert.equal(final.status,'passed')
+  assert.deepEqual(final.visual, {[compactName]:compactScene})
+  for (const bad of [
+    {...compactScene,width:1100}, {...compactScene,height:100},
+    {...compactScene,boxes:[[10,10,60,15],[50,10,45,21]]}, // overlap
+    {...compactScene,boxes:[[10,10,60,15],[80,40,45,21]]}, // different rows
+    {...compactScene,boxes:[[10,10,60,15],[80,10,40,21]]}, // clipped action
+    {...compactScene,private:'private'}, // unbounded metadata
+  ]) {
+    assert.equal(validScene(bad, compactName), false)
+    const { result,path,evidence,finish } = fixture(t,'TerminalMonitorSwap')
+    result.visual[compactName] = bad
+    save(path,result)
+    const { final } = finish()
+    assert.equal(final.status,'failed')
+    assert.deepEqual(final.scenarios,{TerminalMonitorSwap:{status:'failed'}})
+    assert.deepEqual(final.screenshots,[])
+    assert.throws(()=>readFileSync(join(evidence,compactName+'.png')), /ENOENT/)
+  }
+  for (const mutate of [
+    ({evidence})=>save(join(evidence,compactName+'.png'),png), // wrong size
+    ({evidence})=>rmSync(join(evidence,compactName+'.png')), // missing capture
+    ({path,result})=>{result.source='d'.repeat(40);save(path,result)}, // unbound capture
+  ]) {
+    const f=fixture(t,'TerminalMonitorSwap');mutate(f)
+    const { final } = f.finish()
+    assert.equal(final.status,'failed')
+    assert.deepEqual(final.screenshots,[])
+  }
+})
+
+test('compact split geometry requires long title ellipsis and full status/action hit boxes', () => {
+  const box = (x,y,width,height)=>({x,y,left:x,top:y,width,height,right:x+width,bottom:y+height})
+  const element = (r,text='',overflowWidth=r.width)=>({
+    textContent:text, clientWidth:r.width, clientHeight:r.height, scrollWidth:overflowWidth, scrollHeight:r.height,
+    getBoundingClientRect:()=>r, disabled:false, closest:()=>null, contains(el){return el===this},
+  })
+  const run = edit => {
+    const active = element(box(295,85,490,700)), preview = element(box(786,85,490,700))
+    const caption = element(box(786,85,490,40)), status = element(box(795,100,119,17),'Preview · no input')
+    const title = element(box(920,100,245,17),'w'.repeat(80),600)
+    const button = element(box(1180,95,70,26),'Work here')
+    const selectors = {
+      '.terminal-stack > .terminal-pane.is-active': [active],
+      '.terminal-stack > .terminal-pane.is-monitor': [preview],
+      [manualRegions[compactName][0]]:[status], [manualRegions[compactName][1]]:[button],
+    }
+    preview.querySelector=css=>css==='.terminal-monitor-caption'?caption:null
+    caption.querySelector=css=>({':scope > span':status, ':scope > strong':title, ':scope > button.terminal-monitor-swap':button})[css]
+    const style={visibility:'visible',opacity:'1',overflowX:'hidden',textOverflow:'ellipsis'}
+    const doc = { fonts:{status:'loaded'}, querySelectorAll:css=>selectors[css]??[],
+      elementFromPoint:(x,y)=>[status,button].find(el=> {
+        const r=el.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom
+      }) }
+    if(edit) edit({active,preview,caption,status,title,button,doc,style,selectors,box})
+    return runInNewContext(geometry(compactName),{document:doc,getComputedStyle:()=>style,devicePixelRatio:1,innerWidth:1280,innerHeight:820})
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(run())),{width:1280,height:820,boxes:[[795,100,119,17],[1180,95,70,26]]})
+  for(const edit of [
+    ({title})=>{title.textContent='wrong'},
+    ({title})=>{title.scrollWidth=title.clientWidth},
+    ({style})=>{style.textOverflow='clip'},
+    ({button})=>{button.closest=()=>({})},
+    ({button})=>{button.scrollWidth=button.clientWidth+3},
+    ({status})=>{status.scrollWidth=status.clientWidth+3},
+    ({button,box})=>{button.getBoundingClientRect=()=>box(1140,95,70,26)},
+    ({preview,box})=>{preview.getBoundingClientRect=()=>box(786,150,490,500)},
+    ({doc})=>{doc.elementFromPoint=()=>null},
+    ({selectors,status})=>{selectors[manualRegions[compactName][0]].push(status)},
+  ]) assert.equal(run(edit),false)
 })

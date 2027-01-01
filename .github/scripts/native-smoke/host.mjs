@@ -249,6 +249,19 @@ async function attachWindows(app, port, base, stop) {
           text: type === 'keyDown' && key === 'Enter' ? '\r' : '' })
       }
     },
+    async swapKey(key, beforeRelease, beforeRepeat) {
+      requireThat(process.env.SCENARIO === 'TerminalMonitorSwap' && ['Tab', 'Enter', 'Space'].includes(key), 'unsupported-key')
+      const vk = { Tab: 9, Enter: 13, Space: 32 }[key]
+      const event = (type, repeat = false) => send('Input.dispatchKeyEvent', {
+        type, code: key, key: key === 'Space' ? ' ' : key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk,
+        autoRepeat: repeat, text: type === 'keyDown' ? ({ Enter: '\r', Space: ' ' }[key] ?? '') : '',
+      })
+      await event('keyDown')
+      try {
+        if (beforeRepeat) await beforeRepeat()
+        if (beforeRelease) { await event('keyDown', true); await beforeRelease() }
+      } finally { await event('keyUp') }
+    },
     resize(width, height) {
       ps(`Add-Type -Name Window -Namespace Smoke -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr z, int x, int y, int w, int hgt, uint flags);'
         $h=(Get-Process -Id ${app.pid}).MainWindowHandle
@@ -312,6 +325,16 @@ async function attachLinux(driver, port, base, exe, stop) {
       requireThat(chord, 'unsupported-key')
       requireThat(x('getwindowfocus') === window, 'gtk-foreground')
       x('key', chord)
+    },
+    async swapKey(key, beforeRelease, beforeRepeat) {
+      requireThat(process.env.SCENARIO === 'TerminalMonitorSwap' && ['Tab', 'Enter', 'Space'].includes(key), 'unsupported-key')
+      requireThat(x('getwindowfocus') === window, 'gtk-foreground')
+      const symbol = { Tab: 'Tab', Enter: 'Return', Space: 'space' }[key]
+      x('keydown', symbol)
+      try {
+        if (beforeRepeat) await beforeRepeat()
+        if (beforeRelease) await beforeRelease() // X11 auto-repeat must actually be observed in the WebView.
+      } finally { x('keyup', symbol) }
     },
     resize: (width, height) => post('/window/rect', { x: 30, y: 30, width, height }, 'window-rect'),
     async screenshot() {
