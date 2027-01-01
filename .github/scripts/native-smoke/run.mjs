@@ -1,12 +1,13 @@
-import { beginScenario, completeScenarios, failureCode, identity, save } from './report.mjs'
+import { beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, save } from './report.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { cleanupFailed, launch, ps, requireThat, until, windows } from './host.mjs'
 import { safeNativeFailure } from './transport-diagnostics.mjs'
 import { clipboardMatches, codeBlock, matchesCode } from './clipboard.mjs'
+import { readEvidence } from './evidence.mjs'
 import { geometry, measuredScenes, prepareMarkdown } from './visual/regions.mjs'
 
 const env = { ...process.env }
@@ -42,7 +43,7 @@ const result = {
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName
+let current, host, settings, appEnv, sessionName, copyFixture
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -96,8 +97,21 @@ async function seed() {
   await mkdir(folder, { mode: 0o700 })
   settings = join(folder, 'settings.json')
   const workspace = file('workspace')
+  const copyRoute = env.SCENARIO === 'SessionCopy'
+  if (copyRoute) {
+    requireThat(!local, 'hosted-only')
+    appEnv.NATIVE_COPY_WITNESS = '1'
+    await mkdir(file('tmp/copy-target'))
+    await mkdir(file('agent/blobs'))
+    const blob = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg5eUEAAA2ABzommmPAAAAAElFTkSuQmCC', 'base64')
+    const hash = createHash('sha256').update(blob).digest('hex')
+    copyFixture = { blob, hash, ref: 'blob:sha256:' + hash, artifact: Buffer.from('adjacent fixture only\n'),
+      workMarker: Buffer.from('working folder is not a history store\n'), sources: new Map() }
+    await writeFile(file('agent/blobs/' + hash), blob, { flag: 'wx' })
+    await writeFile(file('tmp/copy-target/keep.txt'), copyFixture.workMarker, { flag: 'wx' })
+  }
   await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
-    lastWorkspace: workspace, recentWorkspaces: [workspace], language: 'en', railMode: 'expanded',
+    lastWorkspace: workspace, recentWorkspaces: copyRoute ? [workspace, file('tmp/copy-target')] : [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {},
     ...(env.SCENARIO === 'SettingsFonts' ? { appFontFamily: 'sans-serif', terminalFontFamily: 'monospace' } : {}) }), { flag: 'wx' })
   for (const [title, text] of [
@@ -112,8 +126,18 @@ async function seed() {
     ]
     const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
     if (title === 'Cobalt report') sessionName = name
-    await writeFile(file(`sessions/${name}`),
-      rows.map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'wx' })
+    if (copyRoute && name === sessionName) {
+      rows[1].message.content.push({ type: 'image', mimeType: 'image/png', data: copyFixture.ref })
+      const adjacent = name.slice(0, -6)
+      copyFixture.adjacent = adjacent
+      copyFixture.id = id
+      copyFixture.message = JSON.stringify(rows[1])
+      await mkdir(file('sessions/' + adjacent + '/nested'), { recursive: true })
+      await writeFile(file('sessions/' + adjacent + '/nested/kept.bin'), copyFixture.artifact, { flag: 'wx' })
+    }
+    const bytes = Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    await writeFile(file(`sessions/${name}`), bytes, { flag: 'wx' })
+    if (copyRoute) copyFixture.sources.set(name, bytes)
   }
 }
 
@@ -218,6 +242,124 @@ async function sessions() {
   await wait('opened-history', `${visible('.transcript-panel .transcript-entry')} && ${query('.transcript-entry')}.innerText.includes('Native report') && !${query('.terminal-tab')}`)
   await capture('sessions-opened')
   return { selection: 'Cobalt report', results: 1 }
+}
+
+// Check only a bounded, known synthetic tree; no recursive walk of arbitrary
+// files, no dumping JSONL, paths or media. Parent directories must be real.
+async function namesAt(path) {
+  requireThat((await lstat(path)).isDirectory(), 'copy-disk')
+  const names = await readdir(path)
+  requireThat(names.length <= 8, 'copy-disk')
+  return names.sort()
+}
+async function exactNames(path, expected) {
+  requireThat(JSON.stringify(await namesAt(path)) === JSON.stringify([...expected].sort()), 'copy-disk')
+}
+function exactBytes(path, bytes) {
+  requireThat(readEvidence(path, bytes.length)?.equals(bytes), 'copy-disk')
+}
+async function artifactAt(directory) {
+  await exactNames(directory, ['nested'])
+  await exactNames(join(directory, 'nested'), ['kept.bin'])
+  exactBytes(join(directory, 'nested', 'kept.bin'), copyFixture.artifact)
+}
+async function checkCopyDisk(after) {
+  const { sources, adjacent, hash, blob, workMarker, id, message } = copyFixture
+  const root = file('sessions'), base = [...sources.keys(), adjacent]
+  const names = await namesAt(root)
+  const extra = names.filter(name => !base.includes(name))
+  requireThat(base.every(name => names.includes(name)) && extra.length === Number(after), 'copy-disk')
+  for (const [name, bytes] of sources) exactBytes(join(root, name), bytes)
+  await artifactAt(join(root, adjacent))
+  await exactNames(file('agent/blobs'), [hash])
+  exactBytes(file('agent/blobs/' + hash), blob)
+  await exactNames(file('tmp/copy-target'), ['keep.txt'])
+  exactBytes(file('tmp/copy-target/keep.txt'), workMarker)
+  if (!after) return
+  // Target sits immediately below the app's TMP/TEMP/TMPDIR. Desktop uses
+  // its home-relative encoding first if a runner's temp happens to be in HOME.
+  const rel = relative(appEnv.USERPROFILE ?? appEnv.HOME, file('tmp/copy-target'))
+  const inHome = !isAbsolute(rel) && rel !== '..' && !/^\.\.[\\/]/.test(rel)
+  requireThat(extra[0] === (inHome ? '-' + rel.replace(/[\\/:]/g, '-') : '-tmp-copy-target'), 'copy-disk')
+  const bucket = join(root, extra[0]), entries = await namesAt(bucket)
+  const copies = entries.filter(name => /^imported-omp-[a-f0-9]{16}-copy-1\.jsonl$/.test(name))
+  requireThat(copies.length === 1, 'copy-disk')
+  const stem = copies[0].slice(0, -6)
+  await exactNames(bucket, [copies[0], stem])
+  await artifactAt(join(bucket, stem))
+  const text = readEvidence(join(bucket, copies[0]), 16384)?.toString('utf8')
+  requireThat(text && text.endsWith('\n') && !text.includes(blob.toString('base64')), 'copy-disk')
+  const rows = text.trimEnd().split('\n'), headers = rows.map(row => JSON.parse(row)).filter(row => row.type === 'session')
+  const h = headers[0]
+  requireThat(headers.length === 1 && h.id === stem && h.id !== id && h.cwd === file('tmp/copy-target') &&
+    h.importSource?.type === 'omp' && h.importSource.id === id && h.importSource.path === join(root, sessionName) &&
+    rows.filter(row => row === message).length === 1, 'copy-disk')
+}
+
+async function sessionCopy() {
+  const d = '[role="dialog"][aria-labelledby="session-copy-title"]', at = s => d + ' ' + s
+  const helpField = at('.settings-scroll > p.field-help:first-child')
+  const known = at('.session-copy-project-field select'), mode = at('.import-mode-field:not(.session-copy-project-field) select')
+  const confirm = at('footer .button.primary'), targetPath = file('tmp/copy-target')
+  const hasFocus = s => 'document.activeElement === ' + query(s)
+  async function tabTo(selector) {
+    await host.key('Tab')
+    await wait('copy-select', hasFocus(selector))
+  }
+  await click(search)
+  await host.text('cobalt')
+  await wait('filtered-session', count('.session-select') + ' === 1 && ' + visible(target))
+  await click(target) // selects the row; otherwise Copy has pointer-events:none
+  await wait('copy-select', query(target) + '.getAttribute("aria-pressed") === "true"')
+  await click('.session-item.is-selected .workspace-session-actions button[title="Copy session to another project"]')
+  await wait('copy-help', hasFocus(d) + ' && ' + query(confirm) + '.disabled && ' + query(mode) + '.value === "skip"')
+  await wait('copy-help', query(at('.settings-scroll > p:nth-of-type(2)')) + '.innerText === "Source session: Cobalt report" && ' +
+    query(at('.settings-scroll > p:nth-of-type(3)')) + '.innerText === ' + JSON.stringify(file('sessions/' + sessionName)))
+  const help = await host.evaluate(query(helpField) + '?.innerText')
+  requireThat(help === checkedCopyHelp(env), 'copy-help')
+  await wait('copy-help', '(() => { const p = ' + query(helpField) + ', r = p.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && [[r.left+1,r.top+1],[r.right-1,r.bottom-1],[r.x+r.width/2,r.y+r.height/2]].every(([x,y])=>p.contains(document.elementFromPoint(x,y))) })()')
+  await capture('session-copy-warning')
+  record('copy-warning')
+  await tabTo(at('header button'))
+  await tabTo(known)
+  await wait('copy-select', 'JSON.stringify(Array.from(' + query(known) + '.options,o=>o.value)) === ' +
+    JSON.stringify(JSON.stringify(['', file('workspace'), targetPath])))
+  await host.key('End')
+  await wait('copy-select', query(known) + '.value === ' + JSON.stringify(targetPath))
+  await tabTo(at('.settings-scroll > button')) // traverse Choose folder; never activate it
+  await tabTo(mode)
+  await host.key('End')
+  await wait('copy-select', query(mode) + '.value === "copy" && ' + query(confirm) + '.innerText === "Create copy" && !' +
+    query(confirm) + '.disabled && !' + query('.terminal-tab'))
+  await wait('copy-select', query(at('.settings-scroll > p:nth-of-type(4)')) + '.innerText.endsWith(' + JSON.stringify(': ' + targetPath) + ')')
+  await checkCopyDisk(false)
+  record('copy-before-confirm')
+  await click(confirm) // once only; primary becomes Open new copy after commit
+  await wait('copy-status', query(at('[role="status"]')) + '?.innerText === "Copies created" && !' +
+    query(at('[role="alert"]')) + ' && ' + query(confirm) + '.innerText === "Open new copy" && !' + query('.terminal-tab'))
+  await checkCopyDisk(true)
+  record('copy-persisted')
+  await host.stop()
+  host = undefined
+  await checkCopyDisk(true)
+  await missing(file('copy-actor'))
+  record('copy-no-actor')
+
+  // A separate process and an explicit New Session in the source workspace,
+  // never Open new copy. Validate the very same early actor marker positively.
+  const baseline = JSON.parse(await readFile(settings, 'utf8'))
+  save(settings, { ...baseline, lastWorkspace: file('workspace') })
+  await open()
+  const actor = await startTab(1)
+  await send(actor, 'alpha', 'alpha')
+  await exit(actor, 'alpha')
+  await host.stop()
+  host = undefined
+  exactBytes(file('copy-actor'), Buffer.from('P'))
+  record('copy-control')
+  return { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
+    mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
+    interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help }
 }
 
 async function markdown() {
@@ -437,6 +579,7 @@ try {
     }
   }
   if (selected('Settings')) await run('Settings', preferences)
+  if (env.SCENARIO === 'SessionCopy') await run('SessionCopy', sessionCopy)
   if (env.SCENARIO === 'SettingsFonts') await run('SettingsFonts', () => preferences(true))
   if (selected('Navigation')) await run('Navigation', navigation)
   if (selected('Terminal')) {

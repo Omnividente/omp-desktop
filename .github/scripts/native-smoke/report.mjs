@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { readEvidence } from './evidence.mjs'
 import { safeNativeFailure } from './transport-diagnostics.mjs'
@@ -8,10 +9,30 @@ import { crc32, inflateSync } from 'node:zlib'
 import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
-const scenarioNames = [...all, 'SettingsFonts']
-const plans = { all, Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
+const scenarioNames = [...all, 'SettingsFonts', 'SessionCopy']
+const plans = { all, SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
   Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
   Navigation: ['Navigation'], Terminal: ['Terminal'] }
+
+const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
+
+// A reviewed public source literal, not arbitrary WebView text or a dynamic
+// path. Read the bound Git object (not working-tree data) without executing it.
+export function copyHelpFromSource(source) {
+  const block = source.split(/^  en: \{$/m)
+  if (block.length !== 2) throw Error('copy-help')
+  const rows = [...block[1].split(/^  \},$/m, 1)[0].matchAll(/^    sessionCopyHelp:\s*("(?:[^"\\\r\n]|\\.)*"),$/gm)]
+  if (rows.length !== 1) throw Error('copy-help')
+  const help = JSON.parse(rows[0][1])
+  if (!help.trim() || help !== help.trim() || help.length > 700 || /[\p{C}\p{Zl}\p{Zp}]/u.test(help)) throw Error('copy-help')
+  return help
+}
+
+export function checkedCopyHelp(env) {
+  if (!/^[a-f0-9]{40}$/.test(env.SOURCE_SHA)) throw Error('copy-help')
+  return copyHelpFromSource(execFileSync('git', ['-C', 'product', 'cat-file', 'blob', env.SOURCE_SHA + ':src/i18n.ts'],
+    { encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }))
+}
 
 export function beginScenario(result, name) {
   if (!Object.hasOwn(plans, result.requested) || !plans[result.requested].includes(name) || Object.hasOwn(result.scenarios, name)) {
@@ -27,6 +48,12 @@ export function completeScenarios({ requested, scenarios }, steps) {
     const route = steps.map(row => row?.step)
     if (route.at(-1) === 'complete') route.pop()
     if (!isDeepStrictEqual(route, ['fixture', 'launch', 'SettingsFonts', 'saved-on-disk', 'SettingsFonts-passed'])) return false
+  }
+  if (requested === 'SessionCopy') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture', 'launch', 'SessionCopy', ...copySteps, 'SessionCopy-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), ['SessionCopy']) && scenarios.SessionCopy?.status === 'passed'
   }
   const pending = new Set(expected)
   const active = new Set()
@@ -68,7 +95,8 @@ const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-inval
   webview-probe-executable webview-probe-command webview-probe-result webview-listener desktop-exit webview-page
   ambiguous-page webview-target cdp-timeout cdp-command webview-evaluation webview-version click-target unsupported-key
   webkit-listener wry-session desktop-child webkit-library gtk-ready gtk-window gtk-element gtk-foreground shutdown
-  desktop-shutdown localized-layout geometry`.split(/\s+/))
+  desktop-shutdown localized-layout geometry copy-help copy-select copy-disk copy-actor copy-status
+  copy-warning copy-before-confirm copy-persisted copy-no-actor copy-control`.split(/\s+/))
 
 export function failureCode(message) {
   return codes.has(message) ? message : 'native-operation'
@@ -97,6 +125,9 @@ export function cleanSteps(raw) {
 }
 
 const observations = {
+  SessionCopy: { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
+    mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
+    interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1 },
   Sessions: { selection: 'Cobalt report', results: 1 },
   Markdown: { heading: true, fencedCode: true, table: true, clipboard: true },
   Resume: { selection: 'Cobalt report', exactResumePath: true },
@@ -114,9 +145,9 @@ const observations = {
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
 
-function cleanScenarios(raw, requested) {
+function cleanScenarios(raw, requested, help) {
   const scenarios = {}
-  for (const name of requested === 'SettingsFonts' ? ['SettingsFonts'] : all) {
+  for (const name of ['SessionCopy', 'SettingsFonts'].includes(requested) ? [requested] : all) {
     const item = raw?.[name]
     if (!item) continue
     if (item.status !== 'passed') {
@@ -124,6 +155,11 @@ function cleanScenarios(raw, requested) {
       continue
     }
     const passed = { status: 'passed' }
+    if (name === 'SessionCopy') {
+      const expected = { status: 'passed', ...observations.SessionCopy, help }
+      scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
+      continue
+    }
     if (name === 'SettingsFonts') {
       const expected = { status: 'passed', ...observations.SettingsFonts }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
@@ -143,6 +179,7 @@ function cleanScenarios(raw, requested) {
 }
 
 const captures = {
+  SessionCopy: ['session-copy-warning.png'],
   Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'],
@@ -150,14 +187,14 @@ const captures = {
 }
 const images = Object.keys(regions).map(name => name + '.png')
 
-function completeEvidence(result) {
+function completeEvidence(result, help) {
   const expected = plans[result.requested]
   return result.binarySha256 && result.engine &&
     (result.requested === 'all' ? isDeepStrictEqual(result.screenshots, images) :
       isDeepStrictEqual(result.screenshots, expected.flatMap(name => captures[name]))) &&
     measuredScenes(result.requested).every(name => validScene(result.visual?.[name], name)) &&
     expected.every(name => name === 'Interface' ? result.scenarios.Interface.sizes?.length === 2 :
-      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...observations[name] }))
+      isDeepStrictEqual(result.scenarios[name], { status: 'passed', ...observations[name], ...(name === 'SessionCopy' ? { help } : {}) }))
 }
 
 // CDP and ImageMagick png24 produce non-interlaced, 8-bit RGB(A) scans.
@@ -215,7 +252,7 @@ function readJson(path) {
 }
 
 // Runs outside the smoke step, also after a hard timeout. Never copy arbitrary driver, JSON or command data.
-export function finalize(env, outcome) {
+export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
   const evidence = join(env.RUNNER_TEMP, 'native-evidence')
   const diagnostics = join(env.RUNNER_TEMP, 'native-diagnostics')
   for (const dir of [evidence, diagnostics]) {
@@ -228,7 +265,7 @@ export function finalize(env, outcome) {
   const result = { ...identity(env), status: 'failed', scenarios: {}, screenshots: [],
     terminalProgram: 'synthetic offline PTY receiver', updater: 'out-of-scope' }
   let brokenCapture = false
-  for (const image of images) {
+  for (const image of env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : images) {
     const capture = join(evidence, image)
     let bytes
     try {
@@ -251,8 +288,12 @@ export function finalize(env, outcome) {
     }
   }
   const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
+  let help
   if (bound) {
-    result.scenarios = cleanScenarios(raw.scenarios, env.SCENARIO)
+    if (env.SCENARIO === 'SessionCopy') {
+      try { help = readCopyHelp(env) } catch { /* fail closed; never retain unbound help text */ }
+    }
+    result.scenarios = cleanScenarios(raw.scenarios, env.SCENARIO, help)
     if (measuredScenes(env.SCENARIO).length && raw.visual) {
       result.visual = {}
       for (const name of measuredScenes(env.SCENARIO)) {
@@ -275,9 +316,10 @@ export function finalize(env, outcome) {
   else if (!trace.canonical || !isDeepStrictEqual(trace.data, steps) || steps.at(-1)?.step !== 'complete') failure = 'diagnostics-invalid'
   else if (brokenCapture) failure = 'png'
   else if (!completeScenarios(raw, steps)) failure = 'scenario-contract'
-  else if (!report.canonical || !completeEvidence(result) || !isDeepStrictEqual(raw, { ...result, status: 'passed' })) failure = 'result-invalid'
+  else if (!report.canonical || !completeEvidence(result, help) || !isDeepStrictEqual(raw, { ...result, status: 'passed' })) failure = 'result-invalid'
   if (failure) {
     // The opt-in receipt describes one completed route, never partial positive proof.
+    if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }
     if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
     result.failure = failure
     if (steps.at(-1)?.step !== failure) steps.push({ step: failure })
