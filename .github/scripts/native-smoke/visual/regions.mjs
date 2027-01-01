@@ -14,9 +14,16 @@ export const regions = {
   'terminal-unicode-exit': ['.terminal-pane.is-active .terminal-buffer-find-status', '.terminal-tab.is-active'],
 }
 
+// Manual-only geometry. These boxes are not baseline scenes and never enter all/schedule.
+export const manualRegions = {
+  'monitor-swap-compact': ['.terminal-pane.is-monitor .terminal-monitor-caption > span',
+    '.terminal-pane.is-monitor .terminal-monitor-caption > button.terminal-monitor-swap'],
+}
+const region = name => regions[name] ?? manualRegions[name]
+
 // Targeted Markdown witnesses retain the same measured scene as the full run.
 export const measuredScenes = requested => requested === 'all' ? Object.keys(regions) :
-  requested === 'Markdown' ? ['markdown'] : []
+  requested === 'Markdown' ? ['markdown'] : requested === 'TerminalMonitorSwap' ? ['monitor-swap-compact'] : []
 
 // Only prepare is allowed to scroll, and only the owned transcript viewport.
 // Geometry probes must be read-only and refuse a partially clipped table or code.
@@ -66,6 +73,29 @@ export function prepareMarkdown() {
   return `(${markdownVisible})(true)`
 }
 
+// A real compact split with the deliberately overflowing, synthetic working title.
+// Only the title may be ellipsized; the read-only status and action must remain usable.
+function monitorVisible() {
+  const active = document.querySelectorAll('.terminal-stack > .terminal-pane.is-active')
+  const preview = document.querySelectorAll('.terminal-stack > .terminal-pane.is-monitor')
+  if (active.length !== 1 || preview.length !== 1) return false
+  const p = preview[0], a = active[0].getBoundingClientRect(), m = p.getBoundingClientRect()
+  if (a.width < 380 || a.width > 650 || m.width < 380 || m.width > 650 ||
+      Math.abs(a.top - m.top) > 2 || a.right > m.left + 1) return false
+  const caption = p.querySelector('.terminal-monitor-caption'), status = caption?.querySelector(':scope > span')
+  const title = caption?.querySelector(':scope > strong'), button = caption?.querySelector(':scope > button.terminal-monitor-swap')
+  if (!caption || !status || !title || !button || status.textContent !== 'Preview · no input' ||
+      title.textContent !== 'w'.repeat(80) || button.textContent.trim() !== 'Work here' ||
+      button.disabled || button.closest('[inert]') || title.clientWidth < 5 ||
+      title.scrollWidth <= title.clientWidth + 1 || getComputedStyle(title).textOverflow !== 'ellipsis' ||
+      getComputedStyle(title).overflowX === 'visible') return false
+  const bounds = caption.getBoundingClientRect(), [s,t,b] = [status,title,button].map(el=>el.getBoundingClientRect())
+  const inside = r => r.width > 0 && r.height > 0 && r.left >= bounds.left - 0.5 && r.right <= bounds.right + 0.5 &&
+    r.top >= bounds.top - 0.5 && r.bottom <= bounds.bottom + 0.5 && r.left >= m.left && r.right <= m.right + 0.5
+  return [s,t,b].every(inside) && s.right <= t.left + 0.5 && t.right <= b.left + 0.5 &&
+    s.right < b.left && b.width >= 45 && b.height >= 20
+}
+
 // Executed inside the real WebView. No DOM changes or text are returned.
 function measure(selectors) {
   if (document.fonts.status !== 'loaded' || devicePixelRatio !== 1) return false
@@ -113,13 +143,20 @@ export function validFrame(width, height) {
 
 // Never forward arbitrary strings or coordinates from a report into artifacts.
 export function validScene(scene, name) {
-  return scene && validFrame(scene.width, scene.height) && Object.keys(scene).length === 3 &&
-    Array.isArray(scene.boxes) && scene.boxes.length === regions[name].length && scene.boxes.every(box =>
+  const selectors = region(name)
+  const valid = selectors && scene && validFrame(scene.width, scene.height) && Object.keys(scene).length === 3 &&
+    Array.isArray(scene.boxes) && scene.boxes.length === selectors.length && scene.boxes.every(box =>
       Array.isArray(box) && box.length === 4 && box.every(Number.isSafeInteger) && box[0] >= 0 && box[1] >= 0 &&
       box[2] >= 5 && box[3] >= 5 && box[0] + box[2] <= scene.width && box[1] + box[3] <= scene.height)
+  if (name !== 'monitor-swap-compact' || !valid) return valid
+  const [[sx,sy,sw,sh],[bx,by,bw,bh]] = scene.boxes
+  return scene.width >= 1180 && scene.width <= 1330 && scene.height >= 715 && scene.height <= 865 &&
+    sw >= 50 && sh >= 10 && bw >= 45 && bh >= 20 &&
+    sx + sw <= bx && sy < by + bh && by < sy + sh
 }
 
 export function geometry(name) {
-  const expression = `(${measure})(${JSON.stringify(regions[name])})`
+  const expression = `(${measure})(${JSON.stringify(region(name))})`
+  if (name === 'monitor-swap-compact') return `(${monitorVisible})() && ${expression}`
   return name === 'markdown' ? `(${markdownVisible})(false) && ${expression}` : expression
 }

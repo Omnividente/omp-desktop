@@ -104,6 +104,11 @@ async function seed() {
     appEnv.NATIVE_PROVIDER_SETTINGS = '1'
     appEnv.NATIVE_FIXTURE_PARENT = temp
   }
+  if (env.SCENARIO === 'TerminalMonitorSwap') {
+    requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
+    appEnv.NATIVE_MONITOR_SWAP = '1'
+    appEnv.NATIVE_FIXTURE_PARENT = temp
+  }
   const copyRoute = env.SCENARIO === 'SessionCopy'
   // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
   if (env.SCENARIO === 'ArchiveEnter') {
@@ -726,6 +731,10 @@ try {
       stop: async () => { await host.stop(); host = undefined },
       restart: async () => { const before = host.pid; await host.stop(); host = undefined; await open()
         requireThat(host.pid !== before, 'process-reused') } })
+  })
+  if (env.SCENARIO === 'TerminalMonitorSwap') await run('TerminalMonitorSwap', async () => {
+    const { exerciseSwap } = await import('./monitor-swap.mjs')
+    return exerciseSwap({ file, root, host, startTab, click, wait, record, focused, capture, stop: async () => { await host.stop(); host = undefined } })
   })
   if (selected('Navigation')) await run('Navigation', navigation)
   if (selected('Terminal')) {
