@@ -9,10 +9,10 @@ import { crc32, inflateSync } from 'node:zlib'
 import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
-const scenarioNames = [...all, 'PlainNewSettings', 'TerminalMonitorSwap', 'SettingsFonts', 'SessionCopy', 'ProviderSettings', 'ContinuedResponse', 'ShakeHistory']
+const scenarioNames = [...all, 'PlainNewSettings', 'TerminalMonitorSwap', 'SettingsFonts', 'SessionCopy', 'ProviderSettings', 'ContinuedResponse', 'ShakeHistory', 'ArchiveTrust']
 const plans = { all, PlainNewSettings: ['PlainNewSettings'], TerminalMonitorSwap: ['TerminalMonitorSwap'], ProviderSettings: ['ProviderSettings'], SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
   ArchiveEnter: ['Sessions', 'Resume'], Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
-  ShakeHistory: ['ShakeHistory'], ContinuedResponse: ['ContinuedResponse'], Navigation: ['Navigation'], Terminal: ['Terminal'] }
+  ShakeHistory: ['ShakeHistory'], ArchiveTrust: ['ArchiveTrust'], ContinuedResponse: ['ContinuedResponse'], Navigation: ['Navigation'], Terminal: ['Terminal'] }
 
 export function terminalProgram(requested) {
   return requested === 'ProviderSettings' ? 'synthetic offline metadata receiver' : 'synthetic offline PTY receiver'
@@ -49,6 +49,60 @@ export function plainNewLayout(selector) {
     return [s,p].every(row => [...row.children].every(child => {
       const range = fragments(child); return range.length && range.every(r => within(r, row.getBoundingClientRect()) && within(r, viewport))
     }))
+  })()`
+}
+
+// The fixture header remains valid in the 2 MiB discovery window but is
+// incomplete in the 48 KiB project dialogue header read.
+export function archiveTrustHeader(header) {
+  const withPad = { ...header, fixturePadding: '' }
+  const bytes = 50 * 1024 - Buffer.byteLength(JSON.stringify(withPad))
+  if (bytes < 1) throw Error('archive-catalog')
+  return JSON.stringify({ ...withPad, fixturePadding: 'x'.repeat(bytes) })
+}
+
+// Verify actual visible text fragments, not just mounted virtual rows or textContent.
+export function archiveTrustVisible(entries, within) {
+  return `(() => {
+    const scope = document.querySelector(${JSON.stringify(within)})
+    if (!scope) return false
+    const bounds = scope.getBoundingClientRect()
+    return ${JSON.stringify(entries)}.every(([selector, text]) => {
+      const nodes = document.querySelectorAll(selector), el = nodes[0]
+      if (nodes.length !== 1 || el.innerText.trim() !== text) return false
+      let left = Math.max(0, bounds.left), top = Math.max(0, bounds.top)
+      let right = Math.min(innerWidth, bounds.right), bottom = Math.min(innerHeight, bounds.bottom)
+      const clips = overflow => /^(hidden|clip|auto|scroll|overlay)$/.test(overflow)
+      for (let node = el; node; node = node.parentElement) {
+        const style = getComputedStyle(node)
+        if (style.display === 'none' || style.visibility !== 'visible' || !(Number(style.opacity) > 0)) return false
+        const clipX = clips(style.overflowX), clipY = clips(style.overflowY)
+        if (clipX || clipY) {
+          // A nested scrollport can clip a Range inside the outer dialog.
+          // Its client area (including RTL scrollbar offset), not border box,
+          // is the visible area for each clipped axis.
+          const rect = node.getBoundingClientRect()
+          if (clipX) {
+            left = Math.max(left, rect.left + node.clientLeft)
+            right = Math.min(right, rect.left + node.clientLeft + node.clientWidth)
+          }
+          if (clipY) {
+            top = Math.max(top, rect.top + node.clientTop)
+            bottom = Math.min(bottom, rect.top + node.clientTop + node.clientHeight)
+          }
+        }
+      }
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const fragments = [...range.getClientRects()]
+      return fragments.length > 0 && fragments.every(r => {
+        if (!(r.width > 0 && r.height > 0 && r.left >= left && r.top >= top &&
+            r.right <= right && r.bottom <= bottom)) return false
+        const inset = Math.min(1, r.width / 4), y = r.top + r.height / 2
+        return [r.left + inset, r.left + r.width / 2, r.right - inset]
+          .every(x => el.contains(document.elementFromPoint(x, y)))
+      })
+    })
   })()`
 }
 
@@ -95,6 +149,13 @@ export function completeScenarios({ requested, scenarios }, steps) {
     return isDeepStrictEqual(route, ['fixture','launch','TerminalMonitorSwap','swap-calibrated','swap-layout','swap-retargeted','swap-enter',
       'swap-space','swap-pointer','swap-normal','swap-closed','TerminalMonitorSwap-passed']) &&
       isDeepStrictEqual(Object.keys(scenarios), expected) && scenarios.TerminalMonitorSwap?.status === 'passed'
+  }
+  if (requested === 'ArchiveTrust') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture','launch','ArchiveTrust','archive-catalog','archive-skipped','archive-hit',
+      'archive-dialogue','archive-pair','archive-reader-search','archive-bytes','ArchiveTrust-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), expected) && scenarios.ArchiveTrust?.status === 'passed'
   }
   if (requested === 'ShakeHistory') {
     const route = steps.map(row => row?.step)
@@ -194,6 +255,7 @@ const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-inval
   webkit-listener wry-session desktop-child webkit-library gtk-ready gtk-window gtk-element gtk-foreground shutdown
   desktop-shutdown localized-layout geometry copy-help copy-select copy-disk copy-actor copy-status
   model-policy zai-chat-order provider-labels zai-account policy-reopened metadata-checked
+  archive-catalog archive-skipped archive-hit archive-dialogue archive-pair archive-reader-search archive-bytes
   shake-reader shake-dialogue shake-dividers shake-search shake-jump shake-source
   continued-reader continued-control continued-partial continued-final continued-source
   copy-warning copy-before-confirm copy-persisted copy-no-actor copy-control`.split(/\s+/))
@@ -227,6 +289,11 @@ export function cleanSteps(raw) {
 const observations = {
   PlainNewSettings: { distinctSources: 2, orderedDescriptions: true, literalSelectorWrapped: true, compactNoOverflow: true,
     interactiveEntriesBefore: 0, trustedNewClicks: 1, interactiveEntriesAfter: 1, ptyReady: 1, ptyExit: 1, explicitLaunchFlags: 0 },
+  ArchiveTrust: { headerBytes: 51200, skippedCoverage: [0, 0, 1], unsearchedNotice: true,
+    searchedCoverage: [2, 0, 0], ordinaryHits: 1, exactReaderPath: true, dialogueOnlyRows: 2,
+    pairedDividers: 1, summaryTimeRetained: true, triggerAndFallbackVisible: true,
+    markerCopyButtonsAbsent: true, rawMarkerSearchMatches: 0, ordinarySearchMatches: 1,
+    sourceFilesUnchanged: 3, terminalTabAbsent: true },
   ShakeHistory: { exactReaderPath: true, dialogueOnlyRows: 3, orderedDividers: 2, ordinaryCustomRetained: true,
     markerCopyButtonsAbsent: true, rawSearchMatches: 0, latestDividerJump: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   ContinuedResponse: { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
@@ -275,7 +342,7 @@ function expectedObservation(name, requested, platform) {
 
 function cleanScenarios(raw, requested, help, platform) {
   const scenarios = {}
-  for (const name of ['PlainNewSettings', 'SessionCopy', 'SettingsFonts', 'ProviderSettings', 'TerminalMonitorSwap', 'ContinuedResponse', 'ShakeHistory'].includes(requested) ? [requested] : all) {
+  for (const name of ['PlainNewSettings', 'SessionCopy', 'SettingsFonts', 'ProviderSettings', 'TerminalMonitorSwap', 'ContinuedResponse', 'ShakeHistory', 'ArchiveTrust'].includes(requested) ? [requested] : all) {
     const item = raw?.[name]
     if (!item) continue
     if (item.status !== 'passed') {
@@ -288,7 +355,7 @@ function cleanScenarios(raw, requested, help, platform) {
       scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
       continue
     }
-    if (name === 'PlainNewSettings' || name === 'ShakeHistory' || name === 'ContinuedResponse' || name === 'TerminalMonitorSwap' || name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
+    if (name === 'ArchiveTrust' || name === 'PlainNewSettings' || name === 'ShakeHistory' || name === 'ContinuedResponse' || name === 'TerminalMonitorSwap' || name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
       (name === requested && ['Settings', 'Markdown'].includes(name))) {
       const expected = { status: 'passed', ...expectedObservation(name, requested, platform) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
@@ -310,6 +377,7 @@ function cleanScenarios(raw, requested, help, platform) {
 const captures = {
   PlainNewSettings: ['plain-new-compact.png'],
   ShakeHistory: ['shake-history.png'],
+  ArchiveTrust: ['archive-unsearched.png', 'archive-idle-pair.png'],
   ContinuedResponse: ['continued-response.png'],
   TerminalMonitorSwap: ['monitor-swap-compact.png'],
   ProviderSettings: ['provider-settings.png', 'zai-account.png'],
@@ -400,7 +468,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     terminalProgram: terminalProgram(env.SCENARIO), updater: 'out-of-scope' }
   const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   let brokenCapture = false
-  for (const image of env.SCENARIO === 'PlainNewSettings' ? captures.PlainNewSettings : env.SCENARIO === 'TerminalMonitorSwap' ? captures.TerminalMonitorSwap : env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : env.SCENARIO === 'ContinuedResponse' ? captures.ContinuedResponse : env.SCENARIO === 'ShakeHistory' ? captures.ShakeHistory : images) {
+  for (const image of env.SCENARIO === 'PlainNewSettings' ? captures.PlainNewSettings : env.SCENARIO === 'TerminalMonitorSwap' ? captures.TerminalMonitorSwap : env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : env.SCENARIO === 'ContinuedResponse' ? captures.ContinuedResponse : env.SCENARIO === 'ShakeHistory' ? captures.ShakeHistory : env.SCENARIO === 'ArchiveTrust' ? captures.ArchiveTrust : images) {
     const capture = join(evidence, image)
     let bytes
     try {
@@ -464,6 +532,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     if (result.scenarios.PlainNewSettings) result.scenarios.PlainNewSettings = { status: 'failed' }
     if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }
     if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
+    if (result.scenarios.ArchiveTrust) result.scenarios.ArchiveTrust = { status: 'failed' }
     if (result.scenarios.ShakeHistory) result.scenarios.ShakeHistory = { status: 'failed' }
     if (result.scenarios.ContinuedResponse) result.scenarios.ContinuedResponse = { status: 'failed' }
     result.failure = failure

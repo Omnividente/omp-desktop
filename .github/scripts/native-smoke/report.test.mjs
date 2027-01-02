@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, finalize, identity, plainNewLayout, save } from './report.mjs'
+import { archiveTrustHeader, archiveTrustVisible, beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, finalize, identity, plainNewLayout, save } from './report.mjs'
 import { regions, manualRegions, geometry, measuredScenes, prepareMarkdown, validScene } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
@@ -34,6 +34,7 @@ const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'cop
 const plans = {
   PlainNewSettings: ['PlainNewSettings'],
   ShakeHistory: ['ShakeHistory'],
+  ArchiveTrust: ['ArchiveTrust'],
   ContinuedResponse: ['ContinuedResponse'],
   TerminalMonitorSwap: ['TerminalMonitorSwap'],
   ProviderSettings: ['ProviderSettings'],
@@ -45,6 +46,11 @@ const plans = {
 const observed = {
   PlainNewSettings: { distinctSources: 2, orderedDescriptions: true, literalSelectorWrapped: true, compactNoOverflow: true,
     interactiveEntriesBefore: 0, trustedNewClicks: 1, interactiveEntriesAfter: 1, ptyReady: 1, ptyExit: 1, explicitLaunchFlags: 0 },
+  ArchiveTrust: { headerBytes: 51200, skippedCoverage: [0, 0, 1], unsearchedNotice: true,
+    searchedCoverage: [2, 0, 0], ordinaryHits: 1, exactReaderPath: true, dialogueOnlyRows: 2,
+    pairedDividers: 1, summaryTimeRetained: true, triggerAndFallbackVisible: true,
+    markerCopyButtonsAbsent: true, rawMarkerSearchMatches: 0, ordinarySearchMatches: 1,
+    sourceFilesUnchanged: 3, terminalTabAbsent: true },
   ShakeHistory: { exactReaderPath: true, dialogueOnlyRows: 3, orderedDividers: 2, ordinaryCustomRetained: true,
     markerCopyButtonsAbsent: true, rawSearchMatches: 0, latestDividerJump: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   ContinuedResponse: { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
@@ -76,7 +82,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { PlainNewSettings: ['plain-new-compact.png'], ShakeHistory: ['shake-history.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png', 'zai-account.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { PlainNewSettings: ['plain-new-compact.png'], ShakeHistory: ['shake-history.png'], ArchiveTrust: ['archive-unsearched.png', 'archive-idle-pair.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png', 'zai-account.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -100,6 +106,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
     if (requested === 'PlainNewSettings') steps.push(...['plain-sources','plain-wrap','plain-actor','plain-click','plain-exit'].map(step => ({ step })))
+    if (requested === 'ArchiveTrust') steps.push(...['archive-catalog','archive-skipped','archive-hit','archive-dialogue','archive-pair','archive-reader-search','archive-bytes'].map(step => ({ step })))
     if (requested === 'ShakeHistory') steps.push(...['shake-dialogue','shake-dividers','shake-search','shake-jump','shake-source'].map(step => ({ step })))
     if (requested === 'ContinuedResponse') steps.push(...['continued-control','continued-partial','continued-final','continued-source'].map(step => ({ step })))
     if (requested === 'ArchiveEnter') {
@@ -249,6 +256,125 @@ test('ordinary New requires both sources, compact layout, one native click and t
   const noImage = fixture(t, 'PlainNewSettings')
   rmSync(join(noImage.evidence, 'plain-new-compact.png'))
   assert.deepEqual(noImage.finish().final.scenarios.PlainNewSettings, { status: 'failed' })
+})
+
+test('ArchiveTrust exact byte-sized synthetic header is discoverable but incomplete in the search prefix', () => {
+  for (const cwd of ['/synthetic/项目', 'C:\\Synthetic\\Проект']) {
+    const header = { type: 'session', id: 'fixture', version: 3, cwd, timestamp: '2027-01-02T00:00:00Z' }
+    const row = Buffer.from(archiveTrustHeader(header))
+    assert.equal(row.length, 51200)
+    const { fixturePadding, ...saved } = JSON.parse(row)
+    assert.deepEqual(saved, header)
+    assert.match(fixturePadding, /^x+$/)
+    assert.throws(() => JSON.parse(row.subarray(0, 48 * 1024)), SyntaxError)
+    assert.deepEqual(JSON.parse(row.subarray(0, 2 * 1024 * 1024)), { ...header, fixturePadding })
+  }
+})
+
+test('ArchiveTrust capture probe refuses hidden, clipped, occluded or duplicate evidence', () => {
+  const expression = archiveTrustVisible([['.proof', 'Expected text']], '.scope')
+  const box = { left: 10, top: 10, right: 110, bottom: 30, width: 100, height: 20 }
+  const scope = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 100 }) }
+  const base = { display: 'block', visibility: 'visible', opacity: '1' }
+  const parent = { style: base }, el = { innerText: 'Expected text', style: base, parentElement: parent,
+    contains: node => node === el }
+  const probe = ({ nodes = [el], fragments = [box], target = el } = {}) => runInNewContext(expression, {
+    innerWidth: 200, innerHeight: 100, getComputedStyle: node => node.style,
+    document: { querySelector: () => scope, querySelectorAll: () => nodes, elementFromPoint: () => target,
+      createRange: () => ({ selectNodeContents() {}, getClientRects: () => fragments }) },
+  })
+  assert.equal(probe(), true)
+  for (const args of [{ nodes: [] }, { nodes: [el, el] }, { fragments: [] }, { target: {} },
+    { fragments: [{ ...box, bottom: 101 }] }, { fragments: [{ ...box, width: 0 }] }])
+    assert.equal(probe(args), false)
+  for (const style of [{ visibility: 'hidden' }, { display: 'none' }, { opacity: '0' }]) {
+    parent.style = { ...base, ...style }
+    assert.equal(probe(), false)
+  }
+  parent.style = base
+  el.innerText = 'Previous misleading text'
+  assert.equal(probe(), false)
+})
+
+// Model a nested results scrollport inside the visible dialog. The border box
+// still contains the entire Range; its client area excludes a scrollbar.
+function archiveNestedCaptureFixture() {
+  const expression = archiveTrustVisible([['.proof', 'Expected text']], '.scope')
+  const box = { left: 10, top: 10, right: 110, bottom: 30, width: 100, height: 20 }
+  const style = { display: 'block', visibility: 'visible', opacity: '1', overflowX: 'visible', overflowY: 'visible' }
+  const scope = { style, getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 100 }) }
+  const parent = { style, parentElement: scope, clientLeft: 6, clientTop: 5, clientWidth: 67, clientHeight: 17,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 120, bottom: 40 }) }
+  const el = { innerText: 'Expected text', style, parentElement: { style, parentElement: parent }, contains: node => node === el }
+  const probe = (hitTest = () => el) => runInNewContext(expression, {
+    innerWidth: 200, innerHeight: 100, getComputedStyle: node => node.style,
+    document: { querySelector: () => scope, querySelectorAll: () => [el], elementFromPoint: hitTest,
+      createRange: () => ({ selectNodeContents() {}, getClientRects: () => [box] }) },
+  })
+  return { probe, box, style, parent, el }
+}
+
+test('ArchiveTrust capture rejects a nested clipped client area even with the midpoint visible', () => {
+  const { probe, box, style, parent, el } = archiveNestedCaptureFixture()
+  // An overflow-visible ancestor does not clip the fragment.
+  assert.equal(probe(), true)
+  for (const axis of ['X', 'Y']) {
+    const center = [box.left + box.width / 2, box.top + box.height / 2]
+    for (const overflow of ['hidden', 'clip', 'auto', 'scroll']) {
+      parent.style = { ...style, ['overflow' + axis]: overflow }
+      const hit = (x, y) => (axis === 'X' ? x >= 6 && x < 73 : y >= 5 && y < 22) ? el : null
+      assert.equal(hit(...center), el)
+      assert.equal(probe(hit), false, axis + ':' + overflow)
+      // The geometric check must stand on its own, not just the new edge probes.
+      assert.equal(probe(), false, axis + ':' + overflow + ':geometry')
+    }
+  }
+  // With only one clipped axis, a fitting Range must pass even if the other
+  // client dimension is smaller. Account for the client origin as well.
+  parent.style = { ...style, overflowX: 'auto' }
+  parent.clientWidth = 105
+  assert.equal(probe(), true)
+  parent.style = { ...style, overflowY: 'clip' }
+  parent.clientWidth = 67
+  parent.clientHeight = 26
+  assert.equal(probe(), true)
+})
+
+test('ArchiveTrust capture rejects overpaint near either horizontal edge despite a visible midpoint', () => {
+  const { probe, box, el } = archiveNestedCaptureFixture()
+  for (const occluded of [x => x < 25, x => x > 95]) {
+    const hit = x => occluded(x) ? null : el
+    assert.equal(hit(box.left + box.width / 2), el)
+    assert.equal(probe(hit), false)
+  }
+})
+
+test('ArchiveTrust is opt-in and requires both stages, exactly two captures and unmodified sources', t => {
+  const valid = fixture(t, 'ArchiveTrust', 'Windows')
+  assert.equal(valid.finish().final.status, 'passed')
+  assert.deepEqual(measuredScenes('ArchiveTrust'), [])
+  for (const requested of Object.keys(plans).filter(name => name !== 'ArchiveTrust'))
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'ArchiveTrust'), /scenario-contract/)
+  for (const row of valid.steps.filter(row => row.step.startsWith('archive-'))) {
+    const without = valid.steps.filter(other => other !== row)
+    for (const trace of [without, [row, ...without], [row, ...valid.steps]])
+      assert.equal(completeScenarios(valid.result, trace), false)
+  }
+  for (const field of [...Object.keys(observed.ArchiveTrust), 'extra']) {
+    const broken = fixture(t, 'ArchiveTrust')
+    broken.result.scenarios.ArchiveTrust[field] = field === 'extra' ? 'private' : null
+    save(broken.path, broken.result)
+    assert.deepEqual(broken.finish().final.scenarios.ArchiveTrust, { status: 'failed' })
+  }
+  for (const outcome of ['failure', 'cancelled']) {
+    const interrupted = fixture(t, 'ArchiveTrust')
+    assert.deepEqual(interrupted.finish(outcome).final.scenarios.ArchiveTrust, { status: 'failed' })
+  }
+  for (const image of images.ArchiveTrust) {
+    const noImage = fixture(t, 'ArchiveTrust')
+    rmSync(join(noImage.evidence, image))
+    assert.deepEqual(noImage.finish().final.scenarios.ArchiveTrust, { status: 'failed' })
+  }
 })
 
 test('ShakeHistory is opt-in and binds the reader, ordered jump and unchanged source', t => {
