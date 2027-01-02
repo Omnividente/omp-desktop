@@ -255,7 +255,7 @@ fn load_config_snapshot_with_refresh(
                 &omp.executable,
                 &app_settings.provider_env,
                 &raw,
-                !disabled_providers.contains("stencil"),
+                &disabled_providers,
             )
         });
         (models.join(), usage.join())
@@ -705,8 +705,8 @@ fn credential_info(
     } = metadata;
     let usage_status = usage.get(&provider).map(|usage| {
         let baseline = summarize_provider_usage(usage);
-        if !baseline.available && usage.stencil_chat_status.is_some() {
-            // Some requests can use this provider, but the separate media
+        if !baseline.available && usage.scoped_chat_status.is_some() {
+            // Some requests can use this provider, but its separate feature
             // counter is still exhausted. Do not mark the whole provider OK.
             UsageStatus {
                 available: true,
@@ -1509,7 +1509,7 @@ fn load_usage(
     executable: &str,
     env_map: &HashMap<String, String>,
     config: &Value,
-    stencil_enabled: bool,
+    disabled_providers: &BTreeSet<String>,
 ) -> Result<UsageSnapshot, String> {
     let value = run_omp_json(
         executable,
@@ -1520,7 +1520,7 @@ fn load_usage(
     Ok(parse_usage_snapshot_with_reserve(
         &value,
         codex_global_reserve(config),
-        stencil_enabled,
+        disabled_providers,
     ))
 }
 
@@ -1550,7 +1550,7 @@ enum ModelFamily {
 // Production always receives the effective, already-read config list above.
 #[cfg(test)]
 fn parse_usage_snapshot(value: &Value) -> UsageSnapshot {
-    parse_usage_snapshot_with_reserve(value, CodexGlobalReserve::Inactive, true)
+    parse_usage_snapshot_with_reserve(value, CodexGlobalReserve::Inactive, &BTreeSet::new())
 }
 
 #[cfg(test)]
@@ -1561,13 +1561,13 @@ fn parse_usage_snapshot_at(value: &Value, now: Option<u64>) -> UsageSnapshot {
 fn parse_usage_snapshot_with_reserve(
     value: &Value,
     reserve: CodexGlobalReserve,
-    stencil_enabled: bool,
+    disabled_providers: &BTreeSet<String>,
 ) -> UsageSnapshot {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|duration| u64::try_from(duration.as_millis()).ok());
-    parse_usage_snapshot_at_with_policy(value, now, reserve, stencil_enabled)
+    parse_usage_snapshot_at_with_policy(value, now, reserve, disabled_providers)
 }
 
 #[cfg(test)]
@@ -1576,21 +1576,30 @@ fn parse_usage_snapshot_at_with_reserve(
     now: Option<u64>,
     reserve: CodexGlobalReserve,
 ) -> UsageSnapshot {
-    parse_usage_snapshot_at_with_policy(value, now, reserve, true)
+    parse_usage_snapshot_at_with_policy(value, now, reserve, &BTreeSet::new())
 }
 
 fn parse_usage_snapshot_at_with_policy(
     value: &Value,
     now: Option<u64>,
     reserve: CodexGlobalReserve,
-    stencil_enabled: bool,
+    disabled_providers: &BTreeSet<String>,
 ) -> UsageSnapshot {
     let authorities = codex_report_authorities(value, now, reserve);
     let mut providers = parse_usage_reports(value, &authorities, None);
     let mut accounts = parse_usage_accounts(value, &authorities, None);
     apply_account_routing_to_usage(&mut providers, &accounts);
-    if stencil_enabled {
-        apply_stencil_chat_routing(value, now, reserve, &mut providers, &mut accounts);
+    for provider in ["stencil", "zai"] {
+        if !disabled_providers.contains(provider) {
+            apply_scoped_chat_estimate(
+                provider,
+                value,
+                now,
+                reserve,
+                &mut providers,
+                &mut accounts,
+            );
+        }
     }
     // A provider summary is also the legacy fallback for unidentified model
     // families. Preserve that estimate rather than accidentally extending
@@ -2399,12 +2408,266 @@ fn stencil_chat_status(
     reserve_compatible.then_some(chat)
 }
 
-fn stencil_report_keys(report: &Value) -> BTreeSet<String> {
+// OMP 19.9.2 marks only the monthly Zread feature as a separate requests
+// budget. Require the exact normalized feature and healthy shared 5h/weekly
+// windows; never infer scopes from labels or GLM model names.
+fn zai_chat_status(
+    report: &Value,
+    now: Option<u64>,
+    reserve: CodexGlobalReserve,
+) -> Option<UsageStatus> {
+    const FEATURE: &str = "zai:features:zread:1mo";
+    if report.get("provider")?.as_str()? != "zai"
+        || !codex_fresh_report(report, now)
+        || [
+            "headersUpdatedAt",
+            "credentialIds",
+            "meterStates",
+            "credits",
+            "limitReached",
+            "allowed",
+            "disabled",
+            "usageAuthRejected",
+            "error",
+            "planStatus",
+        ]
+        .iter()
+        .any(|key| {
+            report.get(*key).is_some() || report.get("metadata").and_then(|m| m.get(*key)).is_some()
+        })
+        || !["type", "credentialType"].iter().all(|key| {
+            report
+                .get(*key)
+                .is_none_or(|v| matches!(v.as_str(), Some("api_key" | "oauth")))
+        })
+        || report
+            .get("type")
+            .zip(report.get("credentialType"))
+            .is_some_and(|(a, b)| a != b)
+    {
+        return None;
+    }
+    let now = now?;
+    let mut ids = BTreeSet::new();
+    let mut shared = Vec::new();
+    let mut binding_remaining = 1.0_f64;
+    for row in report.get("limits")?.as_array()? {
+        let id = row.get("id")?.as_str()?;
+        let scope = row.get("scope")?.as_object()?;
+        let window = scope.get("windowId")?.as_str()?;
+        let (wlabel, duration) = match window {
+            "5h" => ("5 Hours", 18_000_000_u64),
+            "1w" => ("Weekly", 604_800_000),
+            "1mo" => ("Monthly", 2_592_000_000),
+            _ => return None,
+        };
+        let feature = id == FEATURE;
+        let unit = row.pointer("/amount/unit")?.as_str()?;
+        let label = match (id.strip_prefix("zai:")?.rsplit_once(':')?, unit) {
+            (("features:zread", "1mo"), "requests") => "ZAI Zread Quota".to_owned(),
+            (("tokens", w), "tokens") if w == window => format!("ZAI {wlabel} Token Quota"),
+            (("credits", w), "credits" | "percent") if w == window => {
+                format!("ZAI {wlabel} Credit Quota")
+            }
+            (("requests", w), "requests") if w == window => "ZAI Request Quota".to_owned(),
+            _ => return None,
+        };
+        if !ids.insert(id)
+            || (feature && window != "1mo")
+            || scope.len() != if feature { 4 } else { 3 }
+            || scope.get("provider")?.as_str()? != "zai"
+            || scope.get("shared")?.as_bool()? == feature
+            || (feature && scope.get("tier")?.as_str()? != "zread")
+            || row.get("label")?.as_str()? != label
+            || row.pointer("/window/id")?.as_str()? != window
+            || row.pointer("/window/durationMs")?.as_u64()? != duration
+            || row
+                .pointer("/window/resetsAt")
+                .is_some_and(|v| v.as_u64().is_none_or(|reset| reset <= now))
+        {
+            return None;
+        }
+        let fraction = codex_raw_fraction(row)?;
+        let remaining = row.pointer("/amount/remainingFraction")?.as_f64()?;
+        let expected = if fraction == 1.0 {
+            "exhausted"
+        } else if fraction >= 0.9 {
+            "warning"
+        } else {
+            "ok"
+        };
+        if (remaining - (1.0 - fraction)).abs() > 1e-8
+            || row.get("status")?.as_str()? != expected
+            || (feature && fraction != 1.0)
+        {
+            return None;
+        }
+        // Absolute fields are optional (token windows often carry just
+        // percentages). If supplied, reject malformed or contradictory data.
+        let amount = row.get("amount")?;
+        let mut counts = [None; 3];
+        for (i, key) in ["used", "limit", "remaining"].into_iter().enumerate() {
+            if let Some(value) = amount.get(key) {
+                let v = value.as_f64()?;
+                if !v.is_finite() || v < 0.0 || unit == "percent" {
+                    return None;
+                }
+                counts[i] = Some(v);
+            }
+        }
+        let [used, limit, left] = counts;
+        // The released GLM credit fixture stores raw remaining one credit
+        // below limit - used, while its normalized remainingFraction comes
+        // from the exact used/limit ratio. Accept that direction and amount
+        // only, and use the smaller remaining budget for the reserve decision.
+        let mut row_remaining = remaining;
+        let mut exact_credit_amount = false;
+        if let ("credits", Some(u), Some(n), Some(r)) = (unit, used, limit, left) {
+            if n <= 0.0 || u >= n || r <= 0.0 {
+                return None;
+            }
+            // serde_json can decode the shortest JS decimal one ULP away
+            // from the computed f64 ratio (e.g. 1438/12000). Permit only
+            // that representation difference, never a quota tolerance.
+            let exact_fraction = u / n;
+            let exact_remaining = 1.0 - exact_fraction;
+            if fraction.to_bits().abs_diff(exact_fraction.to_bits()) > 1
+                || remaining.to_bits().abs_diff(exact_remaining.to_bits()) > 1
+            {
+                return None;
+            }
+            let complement = n - u;
+            let one_less = [u, n, r]
+                .iter()
+                .all(|v| v.fract() == 0.0 && *v <= 9_007_199_254_740_991.0)
+                && complement - r == 1.0;
+            if r != complement && !one_less {
+                return None;
+            }
+            row_remaining = row_remaining.min(exact_remaining).min(r / n);
+            exact_credit_amount = true;
+        }
+        if left == Some(0.0) && fraction < 1.0
+            || used == Some(0.0) && fraction == 1.0
+            || left.is_some_and(|left| left > 0.0 && fraction == 1.0)
+            || limit.is_some_and(|n| {
+                n <= 0.0
+                    || used.is_some_and(|u| ((u / n).min(1.0) - fraction).abs() > 1e-8)
+                    || (!exact_credit_amount
+                        && left.is_some_and(|r| (r / n - remaining).abs() > 1e-8))
+            })
+        {
+            return None;
+        }
+        if !feature {
+            shared.push(row);
+            binding_remaining = binding_remaining.min(row_remaining);
+        }
+    }
+    if !ids.contains(FEATURE) {
+        return None;
+    }
+    // Guard against incomplete snapshots. The audited GLM model pool has
+    // both the five-hour and weekly binding windows in the same report.
+    if !["5h", "1w"].iter().all(|w| {
+        shared
+            .iter()
+            .any(|r| r.pointer("/scope/windowId").and_then(Value::as_str) == Some(*w))
+    }) {
+        return None;
+    }
+    let mut chat = shared
+        .iter()
+        .copied()
+        .map(usage_status_from_limit)
+        .max_by_key(usage_severity)?;
+    // Never use a smaller raw remainder to lift a near-exhausted model
+    // estimate. If the one-credit delta crosses the warning threshold, mark
+    // the scoped route limited instead of showing an unqualified OK.
+    if !chat.available || binding_remaining <= 1.0 - 0.999 {
+        return None;
+    }
+    if binding_remaining <= 1.0 - 0.9 && chat.status == "ok" {
+        chat.status = "limited".to_owned();
+        chat.detail = None;
+    }
+    let max_used = shared
+        .iter()
+        .try_fold(0.0_f64, |m, row| codex_raw_fraction(row).map(|v| m.max(v)))?;
+    if let Some(p) = report.get("policy") {
+        let remaining = 100.0 * (1.0 - max_used);
+        if p.get("state")?.as_str()? != "eligible"
+            || !matches!(p.get("reserveSource")?.as_str()?, "global" | "override")
+            || binding_remaining * 100.0 <= reserve_pct(p.get("reservePct"))? + 1e-7
+            || (reserve_pct(p.get("remainingPct"))? - remaining).abs() > 0.05 + 1e-8
+            || !p
+                .get("scopedExhausted")?
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .eq([Some(FEATURE)])
+        {
+            return None;
+        }
+    }
+    let reserve_compatible = match reserve {
+        CodexGlobalReserve::Inactive => true,
+        CodexGlobalReserve::PossibleFailClosed(global) => {
+            let margin = match report.get("policy") {
+                Some(policy) => reserve_pct(policy.get("reservePct")),
+                None => global,
+            };
+            margin.is_some_and(|margin| binding_remaining > margin / 100.0 + 1e-9)
+                && codex_reserve_compatible(report, &shared, &[], reserve)
+        }
+    };
+    reserve_compatible.then_some(chat)
+}
+
+// Numeric row IDs are the common namespace for Z.AI API keys even without
+// a member/email. A merged, malformed or unattributed peer could be this
+// same credential. Withhold the new estimate rather than rekeying any card.
+fn zai_identity_verified(row: &Value, source: &str) -> Option<u64> {
+    let scalar = match source {
+        "reports" => row.pointer("/metadata/credentialId")?,
+        "disabledCredentials" => row.get("id")?,
+        _ => row
+            .get("credentialId")
+            .or_else(|| row.pointer("/metadata/credentialId"))?,
+    };
+    let id = scalar.as_u64()?;
+    if id == 0
+        || id > 9_007_199_254_740_991
+        || row.pointer("/metadata/credentialIds").is_some()
+        || [
+            row.get("id"),
+            row.get("credentialId"),
+            row.pointer("/metadata/credentialId"),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|v| v.as_u64() != Some(id))
+        || ["accountId", "email"].iter().any(|key| {
+            let top = row.get(*key);
+            let meta = row.get("metadata").and_then(|m| m.get(*key));
+            [top, meta]
+                .into_iter()
+                .flatten()
+                .any(|v| v.as_str().is_none_or(|s| s.is_empty() || s.trim() != s))
+                || top.zip(meta).is_some_and(|(a, b)| a != b)
+        })
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn scoped_report_keys(report: &Value, provider: &str) -> BTreeSet<String> {
     if report
         .get("provider")
         .and_then(Value::as_str)
         .map(str::trim)
-        != Some("stencil")
+        != Some(provider)
     {
         return BTreeSet::new();
     }
@@ -2450,37 +2713,84 @@ fn stencil_report_keys(report: &Value) -> BTreeSet<String> {
     keys
 }
 
-fn apply_stencil_chat_routing(
+fn apply_scoped_chat_estimate(
+    provider: &str,
     value: &Value,
     now: Option<u64>,
     reserve: CodexGlobalReserve,
     usage: &mut UsageMap,
     accounts: &mut [OmpAccountUsageInfo],
 ) {
-    let Some(provider_usage) = usage.get_mut("stencil") else {
+    let Some(provider_usage) = usage.get_mut(provider) else {
         return;
     };
     let Some(reports) = value.get("reports").and_then(Value::as_array) else {
         return;
     };
-    let keys = reports.iter().map(stencil_report_keys).collect::<Vec<_>>();
+    let keys = reports
+        .iter()
+        .map(|r| scoped_report_keys(r, provider))
+        .collect::<Vec<_>>();
     let mut counts = HashMap::<String, usize>::new();
     // A duplicated or disabled/unreported identity cannot grant new relief.
     for key in keys.iter().flatten().cloned() {
         *counts.entry(key).or_default() += 1;
     }
-    for row in ["disabledCredentials", "accountsWithoutUsage"]
-        .into_iter()
-        .flat_map(|key| {
-            value
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
+    // Anonymous or merged Z.AI rows cannot prove which credential was
+    // measured. Keep the existing estimates for this provider in that case.
+    let is_zai = provider == "zai";
+    // omp usage --json emits both arrays, even when empty. Absence of
+    // one is not evidence that no disabled or unreported credentials exist.
+    if is_zai
+        && (["accountsWithoutUsage", "disabledCredentials"]
+            .iter()
+            .any(|key| value.get(*key).and_then(Value::as_array).is_none())
+            || value
+                .get("orgPolicyRejectedAccounts")
+                .is_some_and(|v| !v.is_array()))
+    {
+        return;
+    }
+    if is_zai
+        && reports.iter().any(|row| {
+            row.get("provider").and_then(Value::as_str).map(str::trim) == Some(provider)
+                && zai_identity_verified(row, "reports").is_none()
         })
     {
-        let row_keys = stencil_report_keys(row);
-        if row.get("provider").and_then(Value::as_str).map(str::trim) == Some("stencil")
+        return;
+    }
+    // The released CLI annotates *every* report for a provider when account
+    // policy diagnostics are active. A policy-less candidate in such a
+    // snapshot cannot establish its own effective reserve.
+    let mut zai_policy_active = is_zai
+        && reports.iter().any(|row| {
+            row.get("provider").and_then(Value::as_str).map(str::trim) == Some(provider)
+                && row.get("policy").is_some()
+        });
+    for (source, row) in [
+        "disabledCredentials",
+        "accountsWithoutUsage",
+        "orgPolicyRejectedAccounts",
+    ]
+    .into_iter()
+    .filter(|key| is_zai || *key != "orgPolicyRejectedAccounts")
+    .flat_map(|key| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(move |row| (key, row))
+    }) {
+        let mut row_keys = scoped_report_keys(row, provider);
+        if is_zai && row.get("provider").and_then(Value::as_str).map(str::trim) == Some(provider) {
+            let Some(id) = zai_identity_verified(row, source) else {
+                return;
+            };
+            row_keys.insert(format!("credential-id:{id}"));
+            zai_policy_active |= row.get("policy").is_some();
+        }
+        if row.get("provider").and_then(Value::as_str).map(str::trim) == Some(provider)
             && matches!(
                 row.get("usageAuthRejected").and_then(Value::as_u64),
                 Some(401 | 403)
@@ -2498,19 +2808,24 @@ fn apply_stencil_chat_routing(
     }
     for (index, (report, report_keys)) in reports.iter().zip(&keys).enumerate() {
         if report_keys.is_empty()
+            || (zai_policy_active && report.get("policy").is_none())
             || report_keys
                 .iter()
                 .any(|key| counts.get(key).is_some_and(|count| *count > 1))
         {
             continue;
         }
-        let Some(chat) = stencil_chat_status(report, now, reserve) else {
+        let Some(chat) = (if is_zai {
+            zai_chat_status(report, now, reserve)
+        } else {
+            stencil_chat_status(report, now, reserve)
+        }) else {
             continue;
         };
-        let id = usage_account_id("stencil", &usage_account_identity(report, index));
+        let id = usage_account_id(provider, &usage_account_identity(report, index));
         let Some(account) = accounts.iter_mut().find(|account| {
             account.id == id
-                && account.provider == "stencil"
+                && account.provider == provider
                 && account.configured
                 && account.routing_evidence == "usage"
         }) else {
@@ -2522,8 +2837,8 @@ fn apply_stencil_chat_routing(
         // All raw limits remain on the card. Only the shared chat route's
         // estimate changes; the overall card remains limited by other usage.
         account.routes[0] = OmpAccountRouteInfo {
-            id: "stencil:chat".to_owned(),
-            label: "omp pass".to_owned(),
+            id: format!("{provider}:chat"),
+            label: if is_zai { "ZAI" } else { "omp pass" }.to_owned(),
             status: if chat.status == "ok" {
                 "ready"
             } else {
@@ -2538,11 +2853,11 @@ fn apply_stencil_chat_routing(
         // for non-chat models. Select only better independently proven chat
         // health, without counting an unknown or duplicate account as healthy.
         if provider_usage
-            .stencil_chat_status
+            .scoped_chat_status
             .as_ref()
             .is_none_or(|current| usage_severity(&chat) < usage_severity(current))
         {
-            provider_usage.stencil_chat_status = Some(chat);
+            provider_usage.scoped_chat_status = Some(chat);
         }
     }
 }
@@ -2598,9 +2913,9 @@ impl ModelFamily {
 struct ProviderUsage {
     families: HashMap<ModelFamily, UsageStatus>,
     unclassified_model_status: Option<UsageStatus>,
-    // Only confirmed Stencil chat windows can improve explicit chat models.
+    // Only confirmed provider-specific shared windows can improve explicit chat models.
     // Keep the legacy all-window families for every other catalog kind.
-    stencil_chat_status: Option<UsageStatus>,
+    scoped_chat_status: Option<UsageStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -2679,7 +2994,7 @@ fn parse_usage_reports(
                 ProviderUsage {
                     families,
                     unclassified_model_status: None,
-                    stencil_chat_status: None,
+                    scoped_chat_status: None,
                 },
             )
         })
@@ -3396,8 +3711,11 @@ fn usage_for_model(model: &OmpModelInfo, usage: &UsageMap) -> Option<UsageStatus
         .or_else(|| provider.families.get(&ModelFamily::General))
         .cloned()
         .or_else(|| (family == ModelFamily::General).then(|| summarize_provider_usage(provider)));
-    if model.provider == "stencil" && model.kind_reported && model.kind == "chat" {
-        if let Some(chat) = provider.stencil_chat_status.as_ref().filter(|chat| {
+    if matches!(model.provider.as_str(), "stencil" | "zai")
+        && model.kind_reported
+        && model.kind == "chat"
+    {
+        if let Some(chat) = provider.scoped_chat_status.as_ref().filter(|chat| {
             baseline
                 .as_ref()
                 .is_some_and(|baseline| usage_severity(chat) < usage_severity(baseline))
@@ -6029,6 +6347,395 @@ providers:
         assert_eq!(models[1].status, "ok");
     }
 
+    const ZAI_NOW: u64 = 1_900_000_000_000;
+    fn zai_report(id: u64) -> Value {
+        // OMP 19.9.2 zai-usage.test.ts:43–64, with the monthly feature exhausted.
+        serde_json::json!({"provider":"zai","fetchedAt":ZAI_NOW - 10_000,"metadata":{"credentialId":id},
+        "limits":[
+            {"id":"zai:features:zread:1mo","label":"ZAI Zread Quota","scope":{"provider":"zai","windowId":"1mo","shared":false,"tier":"zread"},"window":{"id":"1mo","label":"Monthly","durationMs":2592000000_u64},"amount":{"used":100,"limit":100,"usedFraction":1.0,"remainingFraction":0.0,"unit":"requests"},"status":"exhausted"},
+            {"id":"zai:tokens:5h","label":"ZAI 5 Hours Token Quota","scope":{"provider":"zai","windowId":"5h","shared":true},"window":{"id":"5h","label":"5 Hours","durationMs":18000000,"resetsAt":ZAI_NOW+1000},"amount":{"usedFraction":0.82,"remainingFraction":0.18,"unit":"tokens"},"status":"ok"},
+            {"id":"zai:tokens:1w","label":"ZAI Weekly Token Quota","scope":{"provider":"zai","windowId":"1w","shared":true},"window":{"id":"1w","label":"Weekly","durationMs":604800000,"resetsAt":ZAI_NOW+2000},"amount":{"usedFraction":0.38,"remainingFraction":0.62,"unit":"tokens"},"status":"ok"}
+        ]})
+    }
+
+    #[test]
+    fn zai_scoped_feature_model_and_credential_estimates() {
+        let wire = serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[zai_report(41)]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(ZAI_NOW));
+        let mut models = vec![];
+        for kind in [Some("chat"), Some("image"), None] {
+            let mut item = serde_json::json!({"provider":"zai","id":"glm-fixture"});
+            if let Some(kind) = kind {
+                item["kind"] = serde_json::json!(kind);
+            }
+            models.push(parse_model(&item).unwrap());
+        }
+        apply_usage_to_models(&mut models, &snapshot.providers);
+        assert!(models[0].available);
+        assert_eq!(models[0].status, "ok");
+        assert!(!models[1].available);
+        assert!(!models[2].available);
+        let creds = build_credentials_from_sources(
+            BTreeMap::new(),
+            &HashMap::new(),
+            &models,
+            &snapshot.providers,
+            &BTreeSet::new(),
+            |_| false,
+        );
+        assert!(creds[0].available);
+        assert_eq!(creds[0].status, "limited");
+    }
+
+    #[test]
+    fn zai_scoped_feature_card_keeps_raw_exhausted_meter() {
+        let snapshot = parse_usage_snapshot_at(
+            &serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[zai_report(41)]}),
+            Some(ZAI_NOW),
+        );
+        let c = &snapshot.accounts[0];
+        assert!(c.routing_eligible);
+        assert_eq!(c.status, "limited");
+        assert_eq!(c.routes.len(), 1);
+        assert_eq!(c.routes[0].id, "zai:chat");
+        assert_eq!(c.routes[0].status, "ready");
+        assert_eq!(c.limits.len(), 3);
+        assert_eq!(c.limits[0].id, "zai:features:zread:1mo");
+        assert_eq!(c.limits[0].used_percent, Some(100.0));
+        assert_eq!(c.limits[0].status, "exhausted");
+    }
+
+    #[test]
+    fn zai_only_changes_independently_identified_rows_with_a_complete_healthy_pool() {
+        let good = zai_report(41);
+        let mut bad = zai_report(42);
+        let token = &mut bad["limits"][1];
+        token["status"] = serde_json::json!("exhausted");
+        token["amount"]["usedFraction"] = serde_json::json!(1.0);
+        token["amount"]["remainingFraction"] = serde_json::json!(0.0);
+        let feature = &mut bad["limits"][0];
+        feature["status"] = serde_json::json!("ok");
+        feature["amount"] =
+            serde_json::json!({"unit":"requests","usedFraction":0.2,"remainingFraction":0.8});
+        for (a, b, good_index) in [(&good, &bad, 0), (&bad, &good, 1)] {
+            let snap = parse_usage_snapshot_at(
+                &serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[a,b]}),
+                Some(ZAI_NOW),
+            );
+            let expected = usage_account_id("zai", &usage_account_identity(&good, good_index));
+            assert_eq!(snap.accounts.len(), 2);
+            for c in snap.accounts {
+                assert_eq!(c.routing_eligible, c.id == expected);
+                assert_eq!(c.limits.len(), 3);
+            }
+            assert!(snap.providers["zai"].scoped_chat_status.is_some());
+        }
+        let no = |wire: Value| {
+            let snap = parse_usage_snapshot_at(&wire, Some(ZAI_NOW));
+            assert!(
+                snap.providers
+                    .values()
+                    .all(|p| p.scoped_chat_status.is_none()),
+                "{wire}"
+            );
+            assert!(
+                snap.accounts
+                    .iter()
+                    .all(|a| a.routes.iter().all(|r| r.id != "zai:chat")),
+                "{wire}"
+            );
+        };
+        for peer_id in [
+            serde_json::json!(41),
+            serde_json::json!("41"),
+            Value::Null,
+            serde_json::json!(-1),
+            serde_json::json!(0),
+        ] {
+            let mut peer = bad.clone();
+            peer["metadata"]["credentialId"] = peer_id;
+            no(
+                serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[good,peer]}),
+            );
+        }
+        for (key, row) in [
+            (
+                "disabledCredentials",
+                serde_json::json!({"provider":"zai","id":41}),
+            ),
+            (
+                "disabledCredentials",
+                serde_json::json!({"provider":"zai","id":42,"credentialId":41}),
+            ),
+            (
+                "accountsWithoutUsage",
+                serde_json::json!({"provider":"zai","credentialId":41}),
+            ),
+            (
+                "accountsWithoutUsage",
+                serde_json::json!({"provider":"zai","type":"api_key","usageAuthRejected":403}),
+            ),
+            (
+                "orgPolicyRejectedAccounts",
+                serde_json::json!({"provider":"zai","credentialId":41}),
+            ),
+        ] {
+            let mut wire = serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[good]});
+            wire[key] = serde_json::json!([row]);
+            no(wire);
+        }
+        let mut alias_a = good.clone();
+        alias_a["metadata"]["email"] = serde_json::json!("A@example.test");
+        let mut alias_b = bad.clone();
+        alias_b["metadata"]["email"] = serde_json::json!("a@example.test");
+        no(
+            serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[alias_a,alias_b]}),
+        );
+        for (path, value) in [
+            ("/provider", serde_json::json!("zhipu")),
+            ("/fetchedAt", serde_json::json!(ZAI_NOW + 1)),
+            ("/fetchedAt", serde_json::json!(ZAI_NOW - 700_000)),
+            ("/limits/0/scope/tier", serde_json::json!("general")),
+            ("/limits/0/scope/shared", serde_json::json!(true)),
+            ("/limits/1/scope/shared", Value::Null),
+            ("/limits/0/id", serde_json::json!("zai:features:future:1mo")),
+            ("/limits/1/scope/provider", serde_json::json!("other")),
+            ("/limits/1/window/id", serde_json::json!("1w")),
+            ("/limits/1/window/resetsAt", serde_json::json!(ZAI_NOW)),
+            ("/limits/2/status", serde_json::json!("exhausted")),
+            ("/limits/1/amount/unit", serde_json::json!("other")),
+            ("/limits/0/amount/remainingFraction", serde_json::json!(1.0)),
+            ("/limits/1/amount/usedFraction", Value::Null),
+            ("/limits/0/amount/used", serde_json::json!(0)),
+        ] {
+            let mut r = good.clone();
+            *r.pointer_mut(path).unwrap() = value;
+            no(
+                serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[r]}),
+            );
+        }
+        for m in [
+            serde_json::json!({"credentialId":41,"credentialIds":[41,42]}),
+            serde_json::json!({"credentialId":41,"credentialIds":[]}),
+            serde_json::json!({"credentialId":41,"headersUpdatedAt":ZAI_NOW}),
+            serde_json::json!({"credentialId":41,"allowed":false}),
+        ] {
+            let mut r = good.clone();
+            r["metadata"] = m;
+            no(
+                serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[r]}),
+            );
+        }
+        for idx in [vec![0], vec![0, 1], vec![1, 2], vec![0, 1, 1, 2]] {
+            let mut r = good.clone();
+            r["limits"] = serde_json::json!(idx
+                .iter()
+                .map(|&i: &usize| &good["limits"][i])
+                .collect::<Vec<_>>());
+            no(
+                serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[r]}),
+            );
+        }
+        let mut conflict = good.clone();
+        conflict["credentialId"] = serde_json::json!(42);
+        no(
+            serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[conflict]}),
+        );
+        let snap = parse_usage_snapshot_at_with_policy(
+            &serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[good]}),
+            Some(ZAI_NOW),
+            CodexGlobalReserve::Inactive,
+            &BTreeSet::from(["zai".to_owned()]),
+        );
+        assert!(snap.providers["zai"].scoped_chat_status.is_none());
+    }
+
+    #[test]
+    fn zai_absent_policy_is_not_evidence_against_global_reserve() {
+        let r = zai_report(41);
+        let has = |r: &Value, reserve| {
+            parse_usage_snapshot_at_with_reserve(
+                &serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[r]}),
+                Some(ZAI_NOW),
+                reserve,
+            )
+            .providers["zai"]
+                .scoped_chat_status
+                .is_some()
+        };
+        assert!(!has(&r, CodexGlobalReserve::PossibleFailClosed(None)));
+        assert!(!has(&r, CodexGlobalReserve::PossibleFailClosed(Some(18.0))));
+        assert!(has(&r, CodexGlobalReserve::PossibleFailClosed(Some(5.0))));
+        let mut r = r;
+        r["policy"] = serde_json::json!({"priority":0,"state":"eligible","reservePct":5,"reserveSource":"global","remainingPct":18,"scopedExhausted":["zai:features:zread:1mo"]});
+        assert!(has(&r, CodexGlobalReserve::PossibleFailClosed(Some(5.0))));
+        assert!(!has(&r, CodexGlobalReserve::PossibleFailClosed(Some(10.0))));
+        for (key, v) in [
+            ("scopedExhausted", serde_json::json!(["zai:tokens:5h"])),
+            ("reservePct", serde_json::json!(18)),
+            ("remainingPct", serde_json::json!(19)),
+            ("state", serde_json::json!("inside-reserve")),
+        ] {
+            let mut peer = r.clone();
+            peer["policy"][key] = v;
+            assert!(!has(&peer, CodexGlobalReserve::Inactive));
+        }
+    }
+
+    // Exact normalized absolute counters from OMP 19.9.2 zai-usage.test.ts:
+    // the provider's raw remaining is one credit less than limit - used.
+    // Read the numbers as JSON, as Desktop does with actual CLI output.
+    fn zai_credit_report() -> Value {
+        let mut r = zai_report(41);
+        r["metadata"]["planType"] = serde_json::json!("pro");
+        for (i, suffix, label, amount) in [
+            (
+                1,
+                "5h",
+                "5 Hours",
+                r#"{"used":1438,"limit":12000,"remaining":10561,"usedFraction":0.11983333333333333,"remainingFraction":0.8801666666666667,"unit":"credits"}"#,
+            ),
+            (
+                2,
+                "1w",
+                "Weekly",
+                r#"{"used":2254,"limit":60000,"remaining":57745,"usedFraction":0.037566666666666665,"remainingFraction":0.9624333333333334,"unit":"credits"}"#,
+            ),
+        ] {
+            let row = &mut r["limits"][i];
+            row["id"] = serde_json::json!(format!("zai:credits:{suffix}"));
+            row["label"] = serde_json::json!(format!("ZAI {label} Credit Quota"));
+            row["window"].as_object_mut().unwrap().remove("resetsAt");
+            row["amount"] = serde_json::from_str(amount).unwrap();
+        }
+        r
+    }
+
+    #[test]
+    fn zai_captured_credit_counters_preserve_chat_with_exhausted_feature() {
+        let r = zai_credit_report();
+        let wire =
+            serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[r]});
+        let snapshot = parse_usage_snapshot_at(&wire, Some(ZAI_NOW));
+        let c = &snapshot.accounts[0];
+        assert!(c.routing_eligible);
+        assert_eq!(c.status, "limited");
+        assert_eq!(c.limits[0].status, "exhausted");
+        assert_eq!(c.limits[0].used_percent, Some(100.0));
+        assert_eq!(c.routes[0].id, "zai:chat");
+        assert_eq!(c.routes[0].status, "ready");
+        let mut chat =
+            parse_model(&serde_json::json!({"provider":"zai","id":"fixture","kind":"chat"}))
+                .unwrap();
+        apply_usage_to_models(std::slice::from_mut(&mut chat), &snapshot.providers);
+        assert!(chat.available);
+    }
+
+    #[test]
+    fn zai_captured_credit_counters_do_not_use_discrepancy_to_extend_reserve_or_lift_denial() {
+        let r = zai_credit_report();
+        let has = |r: &Value, reserve| {
+            parse_usage_snapshot_at_with_reserve(
+                &serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[r]}),
+                Some(ZAI_NOW),
+                reserve,
+            )
+            .providers["zai"]
+                .scoped_chat_status
+                .is_some()
+        };
+        let raw_pct = 100.0 * 10561.0 / 12000.0;
+        let normalized_pct = 100.0 * (1.0 - 1438.0 / 12000.0);
+        let margin = (raw_pct + normalized_pct) / 2.0;
+        assert!(has(
+            &r,
+            CodexGlobalReserve::PossibleFailClosed(Some(raw_pct - 0.01))
+        ));
+        assert!(!has(
+            &r,
+            CodexGlobalReserve::PossibleFailClosed(Some(raw_pct))
+        ));
+        assert!(!has(
+            &r,
+            CodexGlobalReserve::PossibleFailClosed(Some(margin))
+        ));
+        let mut policy = r.clone();
+        policy["policy"] = serde_json::json!({"state":"eligible","reservePct":margin,"reserveSource":"override","remainingPct":88.0,"scopedExhausted":["zai:features:zread:1mo"]});
+        assert!(!has(&policy, CodexGlobalReserve::Inactive));
+        for left in [10560, 10563, 0] {
+            let mut r = r.clone();
+            r["limits"][1]["amount"]["remaining"] = serde_json::json!(left);
+            assert!(!has(&r, CodexGlobalReserve::Inactive), "remaining={left}");
+        }
+        // A genuine ratio contradiction cannot hide behind decoder
+        // rounding (or the generic absolute-counter tolerance).
+        let mut off_ratio = r.clone();
+        let used = f64::from_bits((1438.0_f64 / 12000.0).to_bits() + 2);
+        off_ratio["limits"][1]["amount"]["usedFraction"] = serde_json::json!(used);
+        off_ratio["limits"][1]["amount"]["remainingFraction"] = serde_json::json!(1.0 - used);
+        assert!(!has(&off_ratio, CodexGlobalReserve::Inactive));
+        for left in [8_000_000_000_001_u64, 7_999_999_999_998] {
+            let mut large = r.clone();
+            large["limits"][1]["amount"] = serde_json::json!({"unit":"credits","used":1_000_000_000_000_u64,"limit":9_000_000_000_000_u64,"remaining":left,"usedFraction":1.0/9.0,"remainingFraction":1.0-1.0/9.0});
+            assert!(!has(&large, CodexGlobalReserve::Inactive));
+        }
+        let mut r = r;
+        r["limits"][1]["amount"]["unit"] = serde_json::json!("tokens");
+        r["limits"][1]["id"] = serde_json::json!("zai:tokens:5h");
+        r["limits"][1]["label"] = serde_json::json!("ZAI 5 Hours Token Quota");
+        assert!(!has(&r, CodexGlobalReserve::Inactive));
+    }
+
+    #[test]
+    fn zai_r2_requires_explicit_cli_tombstone_and_unreported_collections() {
+        let wire = serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[zai_report(41)]});
+        let has = |v: &Value| {
+            parse_usage_snapshot_at(v, Some(ZAI_NOW)).providers["zai"]
+                .scoped_chat_status
+                .is_some()
+        };
+        assert!(has(&wire));
+        for key in ["accountsWithoutUsage", "disabledCredentials"] {
+            let mut absent = wire.clone();
+            absent.as_object_mut().unwrap().remove(key);
+            assert!(!has(&absent), "{key}");
+            for bad in [Value::Null, serde_json::json!({})] {
+                let mut malformed = wire.clone();
+                malformed[key] = bad;
+                assert!(!has(&malformed), "{key}");
+            }
+        }
+        let mut unrelated = wire;
+        unrelated["disabledCredentials"] = serde_json::json!([{"provider":"another","id":41}]);
+        assert!(has(&unrelated));
+    }
+
+    #[test]
+    fn zai_r2_policyless_candidate_must_not_omit_active_same_provider_diagnostics() {
+        let good = zai_report(41);
+        let mut bad = zai_report(42);
+        let policy = serde_json::json!({"state":"inside-reserve","reservePct":20,"reserveSource":"override","remainingPct":18,"scopedExhausted":["zai:features:zread:1mo"]});
+        let has = |r: &Value| {
+            parse_usage_snapshot_at(r, Some(ZAI_NOW)).providers["zai"]
+                .scoped_chat_status
+                .is_some()
+        };
+        for present in [policy.clone(), Value::Null] {
+            bad["policy"] = present;
+            let wire = serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[good,bad]});
+            assert!(!has(&wire));
+        }
+        bad["provider"] = serde_json::json!("another");
+        let wire = serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[good,bad]});
+        assert!(has(&wire));
+        let mut good = good;
+        good["policy"] = serde_json::json!({"state":"eligible","reservePct":0,"reserveSource":"override","remainingPct":18,"scopedExhausted":["zai:features:zread:1mo"]});
+        bad["provider"] = serde_json::json!("zai");
+        bad["policy"] = policy;
+        let wire = serde_json::json!({"accountsWithoutUsage":[],"disabledCredentials":[],"reports":[good,bad]});
+        assert!(has(&wire)); // independently verified candidate
+    }
+
     const STENCIL_REPORT_NOW: u64 = 1_900_000_000_000;
 
     // OMP 19.9.0 stencil.ts::windowLimit and stencil-usage.test.ts:93-115.
@@ -6311,7 +7018,7 @@ providers:
         duplicate["accountKey"] = serde_json::json!("alternate-card");
         let wire = serde_json::json!({"reports": [a.clone(), duplicate]});
         let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
-        assert!(snapshot.providers["stencil"].stencil_chat_status.is_none());
+        assert!(snapshot.providers["stencil"].scoped_chat_status.is_none());
 
         // These are defensive contradictory snapshots, not evidence that
         // stock OMP retains the same credential's last-good cache after 403.
@@ -6332,7 +7039,7 @@ providers:
             });
             let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
             assert_eq!(
-                snapshot.providers["stencil"].stencil_chat_status.is_some(),
+                snapshot.providers["stencil"].scoped_chat_status.is_some(),
                 allowed,
                 "{wire}"
             );
@@ -6365,7 +7072,7 @@ providers:
         warning_media["limits"][2] = stencil_window("30d", 0.9, "warning");
         let warning_wire = serde_json::json!({"reports": [warning_media]});
         let warning = parse_usage_snapshot_at(&warning_wire, Some(STENCIL_REPORT_NOW));
-        assert!(warning.providers["stencil"].stencil_chat_status.is_none());
+        assert!(warning.providers["stencil"].scoped_chat_status.is_none());
         assert_eq!(warning.accounts[0].routes[0].id, "general");
         assert!(warning.accounts[0].routing_eligible); // preserve already-available baseline
 
@@ -6428,7 +7135,7 @@ providers:
             let snapshot = parse_usage_snapshot_at(&wire, Some(STENCIL_REPORT_NOW));
             assert_eq!(snapshot.accounts[0].routing_eligible, allowed, "{wire}");
             assert_eq!(
-                snapshot.providers["stencil"].stencil_chat_status.is_some(),
+                snapshot.providers["stencil"].scoped_chat_status.is_some(),
                 allowed,
                 "{wire}"
             );
@@ -6439,10 +7146,10 @@ providers:
             &wire,
             Some(STENCIL_REPORT_NOW),
             CodexGlobalReserve::Inactive,
-            false,
+            &BTreeSet::from(["stencil".to_owned()]),
         );
         assert!(!disabled.accounts[0].routing_eligible);
-        assert!(disabled.providers["stencil"].stencil_chat_status.is_none());
+        assert!(disabled.providers["stencil"].scoped_chat_status.is_none());
         assert_eq!(disabled.accounts[0].limits.len(), 3);
     }
 

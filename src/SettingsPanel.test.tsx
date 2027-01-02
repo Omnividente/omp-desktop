@@ -1091,11 +1091,17 @@ describe("SettingsPanel Save state", () => {
   )
 
   it.each(["ru", "en", "zh"] as const)(
-    "labels Stencil availability as chat-only while keeping media limits (%s)",
+    "labels Stencil and ZAI availability as chat-only while keeping feature limits (%s)",
     async (language) => {
       const account = ompConfig.accounts[0]
       const snapshot: OmpConfigSnapshot = {
         ...ompConfig,
+        credentials: ["zai", "stencil", "openai-codex"].map((provider) => ({
+          ...ompConfig.credentials[1],
+          provider,
+          status: "limited",
+          available: true,
+        })),
         accounts: [
           {
             ...account,
@@ -1129,7 +1135,27 @@ describe("SettingsPanel Save state", () => {
               },
             ],
           },
-          { ...account, id: "other", provider: "openai-codex" },
+          {
+            ...account,
+            id: "zai-split",
+            provider: "zai",
+            routes: [{ id: "zai:chat", label: "ZAI", status: "ready", routingEligible: true }],
+            limits: [
+              {
+                ...account.limits[0],
+                id: "zai:features:zread:1mo",
+                label: "ZAI Zread Quota",
+                usedPercent: 100,
+                status: "exhausted",
+              },
+            ],
+          },
+          {
+            ...account,
+            id: "other",
+            provider: "openai-codex",
+            routes: [{ id: "zai:chat", label: "ZAI", status: "ready", routingEligible: true }],
+          },
           {
             ...account,
             id: "legacy-stencil",
@@ -1160,6 +1186,27 @@ describe("SettingsPanel Save state", () => {
       expect(split.querySelectorAll('[role="meter"]')).toHaveLength(3)
       expect(split.textContent).toContain("omp pass media · 30 Day")
       expect(split.querySelector('[role="meter"][aria-valuenow="100"]')).not.toBeNull()
+      const zai = card("zai-split")
+      act(() => zai.querySelector("summary")!.click())
+      expect(zai.querySelector("summary .credential-status")?.textContent).toBe(labels[0])
+      expect(zai.querySelector(".provider-account-health .is-eligible")?.textContent).toBe(
+        labels[1],
+      )
+      expect(zai.querySelector(".provider-account-route")?.textContent).toBe(
+        `ZAI · ${labels[2]}: ${t(language, "accountStatusReady")}`,
+      )
+      expect(zai.textContent).toContain("ZAI Zread Quota")
+      expect(zai.querySelector('[role="meter"][aria-valuenow="100"]')).not.toBeNull()
+      const credentialBadge = (provider: string) =>
+        Array.from(container.querySelectorAll(".provider-credential-list .provider-credential"))
+          .find(
+            (row) =>
+              row.querySelector(".provider-credential-main strong")?.textContent === provider,
+          )
+          ?.querySelector(".credential-status")?.textContent
+      expect(credentialBadge("zai")).toBe(labels[0])
+      expect(credentialBadge("stencil")).toBe(credentialBadge("openai-codex"))
+      expect(credentialBadge("stencil")).not.toBe(labels[0])
       for (const id of ["other", "legacy-stencil"]) {
         expect(card(id).querySelector("summary .credential-status")?.textContent).toBe(
           t(language, "accountStatusLimited"),
@@ -1173,6 +1220,34 @@ describe("SettingsPanel Save state", () => {
       expect(saveSettingsBundleMock).not.toHaveBeenCalled()
     },
   )
+
+  it("keeps the ordinary ZAI credential warning when no scoped chat route qualifies", async () => {
+    const credential = {
+      ...ompConfig.credentials[1],
+      provider: "zai",
+      status: "limited" as const,
+      available: true,
+    }
+    loadOmpConfigMock.mockResolvedValue({
+      ...ompConfig,
+      credentials: [credential, { ...credential, provider: "other" }],
+      accounts: [
+        {
+          ...ompConfig.accounts[0],
+          provider: "zai",
+          routes: [{ id: "general", label: "Provider", status: "limited", routingEligible: true }],
+        },
+      ],
+    })
+    await renderRuntime(runtime, { ...settings, language: "en" })
+    openProviders()
+    const badges = Array.from(
+      container.querySelectorAll(".provider-credential-list .credential-status"),
+    ).map((badge) => badge.textContent)
+    expect(badges).toHaveLength(2)
+    expect(badges[0]).toBe(badges[1])
+    expect(badges[0]).not.toBe(t("en", "accountStatusChatEstimate"))
+  })
 
   it.each(["ru", "en", "zh"] as const)(
     "shows non-quota refusal and merged credit freshness without inventing exhaustion (%s)",
