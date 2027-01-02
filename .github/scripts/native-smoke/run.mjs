@@ -1,4 +1,4 @@
-import { beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, plainNewLayout, save, terminalProgram } from './report.mjs'
+import { archiveTrustHeader, archiveTrustVisible, beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, plainNewLayout, save, terminalProgram } from './report.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
@@ -18,6 +18,7 @@ if (local) {
   env.RUNNER_TEMP = process.cwd()
   env.RUNNER_OS = 'Linux'
   env.SCENARIO ??= 'all'
+  requireThat(env.SCENARIO !== 'ArchiveTrust', 'hosted-only')
   env.SOURCE_SHA = execFileSync('git', ['-C', 'product', 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
   await mkdir('native-evidence')
   await mkdir('native-diagnostics')
@@ -43,7 +44,7 @@ const result = {
 }
 const started = Date.now()
 const steps = []
-let current, host, settings, appEnv, sessionName, copyFixture, continuedBytes, shakeBytes
+let current, host, settings, appEnv, sessionName, copyFixture, continuedBytes, shakeBytes, archiveFixture
 
 function record(step) {
   steps.push({ step, elapsedMs: Date.now() - started })
@@ -112,7 +113,12 @@ async function seed() {
   const copyRoute = env.SCENARIO === 'SessionCopy'
   const continuedRoute = env.SCENARIO === 'ContinuedResponse'
   const shakeRoute = env.SCENARIO === 'ShakeHistory'
-  if (continuedRoute || shakeRoute) requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
+  const archiveRoute = env.SCENARIO === 'ArchiveTrust'
+  if (continuedRoute || shakeRoute || archiveRoute) requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
+  if (archiveRoute) {
+    await mkdir(file('archive-skipped'), { mode: 0o700 })
+    archiveFixture = { sources: new Map() }
+  }
   // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
   if (env.SCENARIO === 'PlainNewSettings') {
     requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
@@ -140,7 +146,7 @@ async function seed() {
     await writeFile(file('tmp/copy-target/keep.txt'), copyFixture.workMarker, { flag: 'wx' })
   }
   await writeFile(settings, JSON.stringify({ ompExecutable: receiver, sessionRoot: file('sessions'),
-    lastWorkspace: workspace, recentWorkspaces: copyRoute ? [workspace, file('tmp/copy-target')] : [workspace], language: 'en', railMode: 'expanded',
+    lastWorkspace: workspace, recentWorkspaces: copyRoute ? [workspace, file('tmp/copy-target')] : archiveRoute ? [workspace, file('archive-skipped')] : [workspace], language: 'en', railMode: 'expanded',
     desktopTheme: 'dark', completedAnswersExpandFill: false, providerEnv: {},
     ...(env.SCENARIO === 'SettingsFonts' ? { appFontFamily: 'sans-serif', terminalFontFamily: 'monospace' } : {}) }), { flag: 'wx' })
   for (const [title, text] of [
@@ -155,6 +161,24 @@ async function seed() {
     ]
     const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
     if (title === 'Cobalt report') sessionName = name
+    if (archiveRoute && name === sessionName) {
+      rows[1].message.content = [{ type: 'text', text: 'Entry point cobalt. User mentions idle-compaction-marker.' }]
+      const append = fields => {
+        rows.push({ id: (0xa5460000 + rows.length).toString(16), parentId: rows.at(-1).id,
+          timestamp: new Date(Date.parse(timestamp) + rows.length).toISOString(), ...fields })
+      }
+      append({ type: 'compaction', method: 'soft', firstKeptEntryId: rows[1].id,
+        summary: 'Synthetic summary, not dialogue.', tokensBefore: 811, tokensAfter: 704 })
+      archiveFixture.summaryTime = rows.at(-1).timestamp
+      // Canonical durable v19.5.1 envelope, physically adjacent and parent-linked.
+      append({ type: 'custom_message', customType: 'idle-compaction-marker', display: true,
+        attribution: 'agent', excludeFromContext: true,
+        content: 'Soft compacted [cold] · 811 → 704 tokens · fallback from Shake',
+        details: { method: 'soft', trigger: 'cold-resume', tokensBefore: 811, tokensAfter: 704,
+          tokensFreed: 107, fallbackFrom: 'shake' } })
+      append({ type: 'message', message: { role: 'assistant', stopReason: 'stop', timestamp: Date.parse(timestamp) + rows.length,
+        content: [{ type: 'text', text: 'Closing answer remains.' }] } })
+    }
     if (shakeRoute && name === sessionName) {
       rows[1].message.content = [{ type: 'text', text: 'Entry point cobalt.' }]
       const append = fields => {
@@ -214,6 +238,20 @@ async function seed() {
     if (copyRoute) copyFixture.sources.set(name, bytes)
     if (continuedRoute && name === sessionName) continuedBytes = bytes
     if (shakeRoute && name === sessionName) shakeBytes = bytes
+    if (archiveRoute) archiveFixture.sources.set(name, bytes)
+  }
+  if (archiveRoute) {
+    const timestamp = new Date().toISOString(), id = randomUUID()
+    const header = archiveTrustHeader({ type: 'session', version: 3, id, timestamp,
+      cwd: file('archive-skipped'), title: 'Unsearched report', titleSource: 'user' })
+    archiveFixture.headerBytes = Buffer.byteLength(header)
+    requireThat(archiveFixture.headerBytes === 51200, 'archive-catalog')
+    const message = { type: 'message', id: 'a5460001', parentId: null, timestamp,
+      message: { role: 'user', content: [{ type: 'text', text: 'Entry point cobalt.' }], timestamp: Date.parse(timestamp) } }
+    const bytes = Buffer.from(header + '\n' + JSON.stringify(message) + '\n')
+    const name = `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`
+    await writeFile(file('sessions/' + name), bytes, { flag: 'wx' })
+    archiveFixture.sources.set(name, bytes)
   }
 }
 
@@ -485,6 +523,130 @@ async function sessionCopy() {
   return { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help }
+}
+
+async function archiveTrust() {
+  const panel = '.project-dialogue', input = panel + ' .project-dialogue-form input[type="search"]'
+  const coverage = panel + ' .project-dialogue-results > p:first-child'
+  const hit = panel + ' .project-dialogue-hit'
+  const selectProject = name => '#project-rail-list button.project-item[aria-label^="' + name + ',"]'
+  const activeProject = name => query(selectProject(name)) + '?.classList.contains("is-active")'
+  const idle = `!${query('.terminal-tab')}`
+  const closeSearch = async () => {
+    await click(panel + ' header button[aria-label="Close"]')
+    await wait('archive-hit', `!${query(panel)} && ${idle}`)
+  }
+  async function submit() {
+    await click('.project-dialogue-trigger')
+    await click(input)
+    await host.text('cobalt')
+    await wait('archive-catalog', `${query(input)}.value === 'cobalt' && document.activeElement === ${query(input)}`)
+    await click(panel + ' .project-dialogue-form button[type="submit"]')
+  }
+  const skipped = '.session-select[aria-label="Unsearched report"]'
+  await click(selectProject('archive-skipped'))
+  await wait('archive-catalog', `${activeProject('archive-skipped')} && ${visible(skipped)} && ${count('.session-select')} === 1 && ${idle}`)
+  record('archive-catalog')
+  await submit()
+  const unseen = 'Searched: 0. Partial: 0. Skipped: 1.'
+  const notRead = 'No sessions in this batch could be searched.'
+  const noMatches = 'No matches in the part of history searched.'
+  const skippedProof = `${activeProject('archive-skipped')} && ${idle} && ${visible(skipped)} &&
+    ${query(input)}.value === 'cobalt' && ${count(panel + ' .project-dialogue-results > p')} === 1 &&
+    !${query(hit)} && !${query(panel + ' [role="alert"]')} &&
+    !${query(panel)}.textContent.includes(${JSON.stringify(noMatches)}) &&
+    ${archiveTrustVisible([[coverage, unseen + ' ' + notRead]], panel)}`
+  await wait('archive-skipped', skippedProof)
+  await capture('archive-unsearched')
+  requireThat(await host.evaluate(skippedProof), 'archive-skipped')
+  record('archive-skipped')
+  await closeSearch()
+  await click(selectProject('workspace'))
+  await wait('archive-hit', `${activeProject('workspace')} && ${visible(target)} && ${visible(other)} && ${count('.session-select')} === 2 && ${idle}`)
+  await submit()
+  await wait('archive-hit', `${query(input)}.value === 'cobalt' && ${activeProject('workspace')} && ${idle} &&
+    ${count(hit)} === 1 && ${visible(hit)} && ${query(hit + ' strong')}?.innerText === 'Cobalt report' &&
+    ${query(hit + ' small')}?.innerText.includes('Entry point cobalt.') && !${query(panel + ' [role="alert"]')} &&
+    !${query(panel)}.textContent.includes(${JSON.stringify(notRead)}) &&
+    ${archiveTrustVisible([[coverage,'Searched: 2. Partial: 0. Skipped: 0.']], panel)}`)
+  record('archive-hit')
+  await closeSearch()
+
+  // Use the ordinary archived reader, not the project-search anchored reader.
+  await click(search)
+  await host.text('cobalt')
+  await wait('filtered-session', `${query(search)}.value === 'cobalt' && ${visible(target)} && ${count('.session-select')} === 1`)
+  await click('.session-item .session-transcript')
+  const reader = '.transcript-panel', scroll = reader + ' .transcript-scroll'
+  const exact = `${count(reader)} === 1 && ${query('#transcript-title')}?.textContent === 'Cobalt report' &&
+    ${query('.transcript-header small')}?.getAttribute('title') === ${JSON.stringify(file('sessions/' + sessionName))} && ${idle}`
+  const group = '.transcript-filter[aria-label="History contents"]'
+  const formatted = '.transcript-filter[aria-label="Message display"] button:first-child'
+  async function mode(selector, label) {
+    await wait('archive-dialogue', `${exact} && ${visible(selector)} && ${query(selector)}.textContent.trim() === ${JSON.stringify(label)}`)
+    if (await host.evaluate(`${query(selector)}.getAttribute('aria-pressed') !== 'true'`)) await click(selector)
+    await wait('archive-dialogue', `${query(selector)}.getAttribute('aria-pressed') === 'true'`)
+  }
+  const rows = reader + ' article.transcript-entry'
+  const row = index => rows + '[data-virtual-index="' + index + '"]'
+  const userText = 'Entry point cobalt. User mentions idle-compaction-marker.'
+  const answerText = 'Closing answer remains.'
+  const ordered = all => `${exact} && (() => {
+    const rows = [...document.querySelectorAll(${JSON.stringify(rows)})]
+    const kinds = rows.map(r => r.dataset.category + ':' + r.dataset.role).join(',')
+    if (kinds !== (${all} ? 'dialogue:user,compaction:system,dialogue:assistant' : 'dialogue:user,dialogue:assistant') ||
+        rows.some((r,i) => r.dataset.virtualIndex !== String(i))) return false
+    const ordinary = rows.filter(r => r.dataset.category === 'dialogue')
+    return ordinary[0].querySelector('.markdown-content')?.innerText.trim() === ${JSON.stringify(userText)} &&
+      ordinary[1].querySelector('.markdown-content')?.innerText.trim() === ${JSON.stringify(answerText)} &&
+      ordinary.every(r => r.querySelector('.markdown-copy-button'))
+  })()`
+  await mode(formatted, 'Formatted')
+  await mode(group + ' button:first-child', 'Dialogue only')
+  await wait('archive-dialogue', ordered(false))
+  record('archive-dialogue')
+  await mode(group + ' button:nth-child(2)', 'Dialogue + service')
+  const divider = row(1), details = divider + ' .transcript-compaction-details span'
+  const labels = ['Method: Text summary (soft)', 'On cold resume', 'Fallback from: Local trimming (shake)',
+    'Tokens before: 811', 'Estimated tokens after: 704']
+  const pairedProof = `${ordered(true)} && ${count(details)} === ${labels.length} &&
+    ${query(divider + ' time')}?.dateTime === ${JSON.stringify(archiveFixture.summaryTime)} &&
+    !${query(divider + ' .markdown-copy-button,' + divider + ' .markdown-content')} &&
+    !${query(reader)}.textContent.includes('Soft compacted [cold]') &&
+    !${query(reader)}.textContent.includes('Synthetic summary, not dialogue.') &&
+    [...${query(reader)}.querySelectorAll('[title],[aria-label]')].every(el =>
+      ['title','aria-label'].every(key => !el.getAttribute(key)?.includes('Soft compacted [cold]'))) &&
+    ${archiveTrustVisible([[divider + ' .transcript-speaker strong', 'Context compacted'],
+      ...labels.map((text, i) => [details + ':nth-of-type(' + (i + 1) + ')', text])], scroll)}`
+  await wait('archive-pair', pairedProof)
+  await capture('archive-idle-pair')
+  requireThat(await host.evaluate(pairedProof), 'archive-pair')
+  record('archive-pair')
+  const find = '.transcript-search-field input', matches = '.transcript-find-navigation [role="status"]'
+  async function findText(text, count) {
+    await click(find)
+    await host.text(text)
+    await wait('archive-reader-search', `${exact} && ${query(find)}.value === ${JSON.stringify(text)} &&
+      ${query(matches)}?.innerText.trim() === ${JSON.stringify(count)}`)
+    await click('.transcript-search-field button')
+    await wait('archive-reader-search', `${query(find)}.value === ''`)
+  }
+  await findText('Soft compacted [cold]', '0 / 0')
+  await findText('idle-compaction-marker', '1 / 1')
+  record('archive-reader-search')
+  await click('.transcript-header-actions .icon-button[title="Close"]')
+  await wait('history-closed', `!${query(reader)} && ${idle}`)
+  await host.stop()
+  host = undefined
+  const names = (await readdir(file('sessions'))).filter(name => name.endsWith('.jsonl'))
+  requireThat(archiveFixture.sources.size === 3 && names.length === 3 && names.every(name => archiveFixture.sources.has(name)) &&
+    [...archiveFixture.sources].every(([name, bytes]) => readEvidence(file('sessions/' + name), bytes.length)?.equals(bytes)), 'archive-bytes')
+  record('archive-bytes')
+  return { headerBytes: archiveFixture.headerBytes, skippedCoverage: [0, 0, 1], unsearchedNotice: true,
+    searchedCoverage: [2, 0, 0], ordinaryHits: 1, exactReaderPath: true, dialogueOnlyRows: 2,
+    pairedDividers: 1, summaryTimeRetained: true, triggerAndFallbackVisible: true,
+    markerCopyButtonsAbsent: true, rawMarkerSearchMatches: 0, ordinarySearchMatches: 1,
+    sourceFilesUnchanged: archiveFixture.sources.size, terminalTabAbsent: true }
 }
 
 async function shakeHistory() {
@@ -940,7 +1102,7 @@ try {
   record('launch')
   await open()
   // Match the final English viewport of layout() for a targeted Markdown capture.
-  if (['Markdown', 'ContinuedResponse', 'ShakeHistory'].includes(env.SCENARIO)) await host.resize(1400, 880)
+  if (['Markdown', 'ContinuedResponse', 'ShakeHistory', 'ArchiveTrust'].includes(env.SCENARIO)) await host.resize(1400, 880)
   if (selected('Interface')) await run('Interface', layout)
   if (selected('Sessions') || selected('Markdown') || env.SCENARIO === 'ArchiveEnter') {
     await run('Sessions', sessions)
@@ -958,6 +1120,7 @@ try {
   }
   if (selected('Settings')) await run('Settings', preferences)
   if (env.SCENARIO === 'PlainNewSettings') await run('PlainNewSettings', plainNewSettings)
+  if (env.SCENARIO === 'ArchiveTrust') await run('ArchiveTrust', archiveTrust)
   if (env.SCENARIO === 'ShakeHistory') await run('ShakeHistory', shakeHistory)
   if (env.SCENARIO === 'ContinuedResponse') await run('ContinuedResponse', continuedResponse)
   if (env.SCENARIO === 'SessionCopy') await run('SessionCopy', sessionCopy)
