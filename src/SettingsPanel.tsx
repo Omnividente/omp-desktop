@@ -8,6 +8,7 @@ import {
   loadOmpConfig,
   OMP_CONFIG_STALE_MS,
   refreshOmpConfig,
+  type OmpConfigReadWitness,
   saveSettingsBundle,
   settingsUnavailableDetails,
 } from "./api"
@@ -43,6 +44,7 @@ import type {
   BootstrapPayload,
   DesktopTheme,
   SettingsSavePayload,
+  SettingsSaveRequest,
   OmpConfigSnapshot,
   OmpAccountUsageInfo,
   OmpAgentInfo,
@@ -282,12 +284,39 @@ interface SettingsPanelProps {
   onRuntimeVersion?: (version: string) => void
   recheckingRuntime?: boolean
   runtimeRefreshPending?: boolean
-  onSaveStarted?: () => number
+  onSaveStarted?: (desktopOnly: boolean) => number
+  onSaveFinished?: (generation?: number) => void
   onSaved: (payload: SettingsSavePayload, generation?: number) => void
   onReconciled?: (payload: BootstrapPayload, generation?: number) => void
   onConfigLoaded?: (snapshot: OmpConfigSnapshot, source: RuntimeInfo) => void
+  onConfigReadStarted?: () => OmpConfigReadWitness & {
+    record: (snapshot: OmpConfigSnapshot, sessionRoot: string) => void
+  }
   onError: (message: string) => void
   onNotice?: (message: string) => void
+}
+
+// Classify the actual submission, not UI dirty flags. Newly added fields
+// must be reviewed before a previous OMP observation may survive this save.
+const desktopPreviewFields = new Set([
+  "ompExecutable",
+  "sessionRoot",
+  "language",
+  "desktopTheme",
+  "desktopUpdatePrereleases",
+  "completedAnswersExpandFill",
+  "appFontFamily",
+  "appFontSize",
+  "terminalFontFamily",
+  "terminalFontSize",
+])
+function onlyDesktopSettings(request: SettingsSaveRequest, baseline: AppSettings) {
+  return (
+    request.ompConfig === null &&
+    request.update.ompExecutable === baseline.ompExecutable &&
+    request.update.sessionRoot === baseline.sessionRoot &&
+    Object.keys(request.update).every((key) => desktopPreviewFields.has(key))
+  )
 }
 
 const CONFIG_REFRESH_COOLDOWN_MS = 30_000
@@ -656,6 +685,7 @@ export function SettingsPanel({
   initialOmpConfig,
   onClose,
   onSaveStarted,
+  onSaveFinished,
   onRecheckRuntime,
   onRuntimeVersion,
   recheckingRuntime = false,
@@ -663,6 +693,7 @@ export function SettingsPanel({
   onReconciled,
   onSaved,
   onConfigLoaded,
+  onConfigReadStarted,
   onError,
   onNotice,
 }: SettingsPanelProps) {
@@ -882,6 +913,7 @@ export function SettingsPanel({
     if (disposedRef.current) return
     setConfigError(null)
     setLoadingConfig(requestRuntime.ompAvailable)
+    const recordRead = onConfigReadStarted?.()
     if (!requestRuntime.ompAvailable) return
     if (forceCatalog) {
       const requestedAt = Date.now()
@@ -898,11 +930,13 @@ export function SettingsPanel({
           if (checked.ompExecutable !== requestRuntime.ompExecutable) return
           requestRuntime = checked
           configRuntimeRef.current = checked
-          request = refreshOmpConfig(checked)
+          request = refreshOmpConfig(checked, recordRead)
         })
         if (!request) return
       } else {
-        request = forceCatalog ? refreshOmpConfig(requestRuntime) : loadOmpConfig(requestRuntime)
+        request = forceCatalog
+          ? refreshOmpConfig(requestRuntime, recordRead)
+          : loadOmpConfig(requestRuntime, recordRead)
       }
       const snapshot = await request
       if (isCurrent()) {
@@ -911,6 +945,7 @@ export function SettingsPanel({
         if (forceCatalog && snapshot.modelCatalogRefreshed === true) {
           setCatalogConfirmedGeneration(generation)
         }
+        recordRead?.record(snapshot, requestRuntime.sessionRoot)
         onConfigLoaded?.(snapshot, requestRuntime)
       }
     } catch (error) {
@@ -1496,9 +1531,7 @@ export function SettingsPanel({
                 : draft.value,
         }
       }
-      saveGeneration = onSaveStarted?.()
-      submitted = true
-      const result = await saveSettingsBundle({
+      const request: SettingsSaveRequest = {
         update: {
           ompExecutable: executableDraft,
           sessionRoot: sessionRoot.trim() ? sessionRoot : null,
@@ -1565,7 +1598,10 @@ export function SettingsPanel({
               removedCustomProviders,
             }
           : null,
-      })
+      }
+      saveGeneration = onSaveStarted?.(onlyDesktopSettings(request, settings))
+      submitted = true
+      const result = await saveSettingsBundle(request)
       invalidateConfig()
       const nextRuntime = result.bootstrap.runtime
       const sameRuntime =
@@ -1655,6 +1691,7 @@ export function SettingsPanel({
         void refreshConfig(false, configRuntimeRef.current ?? runtime)
       }
     } finally {
+      if (submitted) onSaveFinished?.(saveGeneration)
       if (!disposedRef.current) setSaving(false)
     }
   }

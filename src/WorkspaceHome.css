@@ -52,6 +52,7 @@
   background: transparent;
 }
 
+.workspace-launch-settings,
 .workspace-launch-declaration {
   grid-column: 1 / -1;
   display: flex;
@@ -63,6 +64,7 @@
   overflow-wrap: anywhere;
 }
 
+.workspace-launch-settings code,
 .workspace-launch-declaration code {
   color: var(--text);
 }

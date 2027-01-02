@@ -10,7 +10,13 @@ import type { ProjectPromptTemplateDraft } from "./projectPromptDraft"
 import { ProjectWorktrees } from "./ProjectWorktrees"
 import { ProjectTranscriptBookmarks, type OpenProjectBookmark } from "./ProjectTranscriptBookmarks"
 import { t, type Lang } from "./i18n"
-import type { OmpModelInfo, RuntimeInfo, SessionSummary, WorkspaceSummary } from "./types"
+import type {
+  OmpConfigSnapshot,
+  OmpModelInfo,
+  RuntimeInfo,
+  SessionSummary,
+  WorkspaceSummary,
+} from "./types"
 import { savedSessionModelStart } from "./ProjectLaunchPresetDialog"
 import { formatRelative, formatShortcut } from "./uiUtils"
 import "./WorkspaceHome.css"
@@ -29,6 +35,7 @@ interface WorkspaceHomeProps {
   onChooseLaunchModel?: () => void
   launchModelChoiceDisabled?: boolean
   models?: OmpModelInfo[]
+  plainNewSettings?: Pick<OmpConfigSnapshot, "roles" | "defaultThinkingLevel"> | null
   onLaunchWithSavedModel?: (session: SessionSummary) => void
   bookmarkSessions?: SessionSummary[]
   transcriptReaderOpen?: boolean
@@ -46,6 +53,17 @@ interface WorkspaceHomeProps {
   onOpenFolder: () => void
   onOpenProjectPromptDraft?: (template?: ProjectPromptTemplateDraft) => void
   onReconnectWorkspace?: (workspace: WorkspaceSummary) => void
+}
+
+function settingsValue(value: unknown, lang: Lang) {
+  if (value === undefined || value === null || value === "")
+    return t(lang, "launchSettingsUnspecified")
+  // Keep the configured selector literal, including role chains and level suffixes.
+  // Don't let control characters or unexpectedly large values take over the header.
+  if (typeof value !== "string" || value.length > 256 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value))
+    return t(lang, "launchDeclarationUnsupported")
+  if (!value.trim()) return t(lang, "launchSettingsUnspecified")
+  return <code dir="auto">{value}</code>
 }
 
 function sessionDetails(session: SessionSummary, lang: Lang) {
@@ -68,6 +86,7 @@ export function WorkspaceHome({
   onChooseLaunchModel,
   launchModelChoiceDisabled,
   models,
+  plainNewSettings,
   onLaunchWithSavedModel,
   bookmarkSessions,
   transcriptReaderOpen = false,
@@ -87,6 +106,7 @@ export function WorkspaceHome({
   onReconnectWorkspace,
 }: WorkspaceHomeProps) {
   const launchDeclarationId = useId()
+  const settingsPreviewId = useId()
   const savedModelDescriptionId = useId()
   const homeRef = useRef<HTMLDivElement>(null)
   const continuationRef = useRef<HTMLElement>(null)
@@ -139,6 +159,13 @@ export function WorkspaceHome({
     />
   )
   const missing = workspace.directoryMissing === true
+  const showSettings = !missing && runtime.ompAvailable && !!plainNewSettings
+  const newDescription = [
+    showSettings && settingsPreviewId,
+    workspace.pinned && !missing && launchDeclarationId,
+  ]
+    .filter(Boolean)
+    .join(" ")
   const latest = sessions[0] ?? null
   const focusSession = selectedSession ?? latest
   const savedModel =
@@ -193,7 +220,7 @@ export function WorkspaceHome({
             ) : (
               <button
                 className="button primary large workspace-new"
-                aria-describedby={workspace.pinned && !missing ? launchDeclarationId : undefined}
+                aria-describedby={newDescription || undefined}
                 disabled={!canLaunch}
                 onClick={() => onLaunch()}
                 ref={primaryActionRef}
@@ -236,6 +263,22 @@ export function WorkspaceHome({
               </button>
             )}
           </div>
+          {showSettings && (
+            <div className="workspace-launch-settings" id={settingsPreviewId}>
+              <span>{t(lang, "launchSettingsSource")}</span>
+              <span>
+                {t(lang, "launchDeclarationModel")}:{" "}
+                {settingsValue(
+                  plainNewSettings.roles.find((role) => role.role === "default")?.selector,
+                  lang,
+                )}
+              </span>
+              <span>
+                {t(lang, "thinkingLevel")}:{" "}
+                {settingsValue(plainNewSettings.defaultThinkingLevel, lang)}
+              </span>
+            </div>
+          )}
           {workspace.pinned && !missing && (
             <ProjectLaunchDeclaration
               key={JSON.stringify([workspace.key, workspace.path])}
