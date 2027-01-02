@@ -1,4 +1,4 @@
-import { beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, save, terminalProgram } from './report.mjs'
+import { beginScenario, checkedCopyHelp, completeScenarios, failureCode, identity, plainNewLayout, save, terminalProgram } from './report.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
@@ -114,6 +114,15 @@ async function seed() {
   const shakeRoute = env.SCENARIO === 'ShakeHistory'
   if (continuedRoute || shakeRoute) requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
   // Reuse the receiver's pre-validation interactive entry counter in explicit routes only.
+  if (env.SCENARIO === 'PlainNewSettings') {
+    requireThat(!local && env.GITHUB_EVENT_NAME === 'workflow_dispatch', 'hosted-only')
+    appEnv.NATIVE_PLAIN_NEW = '1'
+    appEnv.NATIVE_COPY_WITNESS = '1'
+    // recentWorkspaces below pins this synthetic directory in the Desktop catalog.
+    await mkdir(file('workspace/.omp'))
+    await writeFile(file('workspace/.omp/config.yml'),
+      "modelRoles: {default: 'local-fixture/project:low'}\ndefaultThinkingLevel: 'off'\n", { flag: 'wx' })
+  }
   if (env.SCENARIO === 'ArchiveEnter') {
     requireThat(!local, 'hosted-only')
     appEnv.NATIVE_COPY_WITNESS = '1'
@@ -821,6 +830,60 @@ async function exit(name, prior) {
   await wait('successful-exit', visible('.terminal-tab.is-active.is-exited > button[aria-label*="Process completed successfully"]'))
 }
 
+async function plainNewSettings() {
+  const button = '.workspace-heading .workspace-new'
+  const selector = 'offline-fixture/primary-model-with-a-long-literal-name-for-compact-preview-and-an-explicit-suffix-not-an-active-model:high,@backup:low'
+  await host.resize(1040, 710)
+  // Probe rendered, separate sources. Never pass a parsed/effective model to the receiver.
+  await wait('plain-sources', `(() => {
+    const one = (scope, css) => { const matches = scope.querySelectorAll(css); return matches.length === 1 && matches[0] }
+    const header = one(document, '.workspace-heading'), b = header && one(header, '.workspace-new')
+    const s = header && one(header, '.workspace-launch-settings'), p = header && one(header, '.workspace-launch-declaration')
+    if (!b || b.disabled || b.textContent.trim() !== 'New session' || !s || !p || s === p ||
+        !s.id || !p.id || s.id === p.id || (b.getAttribute('aria-describedby') || '').trim().split(/\\s+/).join(' ') !== s.id + ' ' + p.id ||
+        ![s,p].every(el => document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)) return false
+    const text = el => Array.from(el.children, child => child.textContent.trim())
+    const same = (a,b) => JSON.stringify(a) === JSON.stringify(b)
+    return same(text(s), ['Last read from OMP settings','Model selector: ' + ${JSON.stringify(selector)},'Default reasoning level: medium']) &&
+      same(text(p), ['Read from .omp/config.yml','Model selector: local-fixture/project:low',
+        'Default reasoning level: off','OMP selects the active settings at startup.'])
+  })()`)
+  record('plain-sources')
+  // Range fragments show the configured selector itself wrapped, not just another label.
+  const layout = plainNewLayout(selector)
+  await wait('plain-wrap', layout)
+  record('plain-wrap')
+  await capture('plain-new-compact')
+  requireThat(await host.evaluate(layout), 'plain-wrap')
+  const entries = async () => (await readdir(root)).filter(n => /^(?:plain-|resumed-)?terminal-/.test(n)).sort()
+  requireThat(!(await entries()).length && await host.evaluate(`!${query('.terminal-tab')} && !${query('.terminal-pane')}`), 'plain-actor')
+  await missing(file('copy-actor'))
+  // Listen only; host.click uses the native transport. Count duplicates and reject synthetic/keyboard clicks.
+  requireThat(await host.evaluate(`(() => {
+    const b = ${query(button)}; if (!b || window.__nativePlainNew) return false
+    let clicks = 0, invalid = false
+    const observe = e => { clicks++; if (!b.contains(e.target) || !e.isTrusted || e.button !== 0 || !e.detail) invalid = true }
+    window.addEventListener('click', observe, {capture:true, passive:true})
+    window.__nativePlainNew = () => { window.removeEventListener('click', observe, true); delete window.__nativePlainNew; return clicks === 1 && !invalid }
+    return true
+  })()`), 'plain-click')
+  record('plain-actor')
+  const name = await startTab(1, button)
+  requireThat(await host.evaluate('window.__nativePlainNew?.() === true') &&
+    readEvidence(file('plain-' + name), 6)?.equals(Buffer.from('plain\n')), 'plain-click')
+  record('plain-click')
+  await send(name, 'exit', 'exit')
+  await wait('successful-exit', visible('.terminal-tab.is-active.is-exited > button[aria-label*="Process completed successfully"]'))
+  await host.stop()
+  host = undefined
+  requireThat(JSON.stringify(await entries()) === JSON.stringify(['plain-' + name, name]) &&
+    readEvidence(file('copy-actor'), 1)?.equals(Buffer.from('P')) &&
+    readEvidence(file(name), 11)?.equals(Buffer.from('ready\nexit\n')), 'plain-exit')
+  record('plain-exit')
+  return { distinctSources: 2, orderedDescriptions: true, literalSelectorWrapped: true, compactNoOverflow: true,
+    interactiveEntriesBefore: 0, trustedNewClicks: 1, interactiveEntriesAfter: 1, ptyReady: 1, ptyExit: 1, explicitLaunchFlags: 0 }
+}
+
 async function terminal() {
   const name = await startTab(1)
   await send(name, 'alpha', 'alpha')
@@ -894,6 +957,7 @@ try {
     }
   }
   if (selected('Settings')) await run('Settings', preferences)
+  if (env.SCENARIO === 'PlainNewSettings') await run('PlainNewSettings', plainNewSettings)
   if (env.SCENARIO === 'ShakeHistory') await run('ShakeHistory', shakeHistory)
   if (env.SCENARIO === 'ContinuedResponse') await run('ContinuedResponse', continuedResponse)
   if (env.SCENARIO === 'SessionCopy') await run('SessionCopy', sessionCopy)

@@ -3,7 +3,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, finalize, identity, save } from './report.mjs'
+import { beginScenario, cleanSteps, completeScenarios, copyHelpFromSource, finalize, identity, plainNewLayout, save } from './report.mjs'
 import { regions, manualRegions, geometry, measuredScenes, prepareMarkdown, validScene } from './visual/regions.mjs'
 import { crc32, deflateSync } from 'node:zlib'
 import { runInNewContext } from 'node:vm'
@@ -32,6 +32,7 @@ const compactPng = Buffer.concat([header, chunk('IHDR',compactHeader),
 const sampleHelp = 'A public synthetic warning.'
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
 const plans = {
+  PlainNewSettings: ['PlainNewSettings'],
   ShakeHistory: ['ShakeHistory'],
   ContinuedResponse: ['ContinuedResponse'],
   TerminalMonitorSwap: ['TerminalMonitorSwap'],
@@ -42,6 +43,8 @@ const plans = {
   Settings: ['Settings'], SettingsFonts: ['SettingsFonts'], Navigation: ['Navigation'], Terminal: ['Terminal'],
 }
 const observed = {
+  PlainNewSettings: { distinctSources: 2, orderedDescriptions: true, literalSelectorWrapped: true, compactNoOverflow: true,
+    interactiveEntriesBefore: 0, trustedNewClicks: 1, interactiveEntriesAfter: 1, ptyReady: 1, ptyExit: 1, explicitLaunchFlags: 0 },
   ShakeHistory: { exactReaderPath: true, dialogueOnlyRows: 3, orderedDividers: 2, ordinaryCustomRetained: true,
     markerCopyButtonsAbsent: true, rawSearchMatches: 0, latestDividerJump: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   ContinuedResponse: { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
@@ -72,7 +75,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { ShakeHistory: ['shake-history.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { PlainNewSettings: ['plain-new-compact.png'], ShakeHistory: ['shake-history.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -95,6 +98,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
   for (const name of plans[requested]) {
     beginScenario(result, name)
     steps.push({ step: name, elapsedMs: steps.length })
+    if (requested === 'PlainNewSettings') steps.push(...['plain-sources','plain-wrap','plain-actor','plain-click','plain-exit'].map(step => ({ step })))
     if (requested === 'ShakeHistory') steps.push(...['shake-dialogue','shake-dividers','shake-search','shake-jump','shake-source'].map(step => ({ step })))
     if (requested === 'ContinuedResponse') steps.push(...['continued-control','continued-partial','continued-final','continued-source'].map(step => ({ step })))
     if (requested === 'ArchiveEnter') {
@@ -161,6 +165,90 @@ for (const [mode, names] of Object.entries(plans)) {
     assert.equal(completeScenarios(result, steps), false)
   })
 }
+
+test('ordinary New layout rejects transparent or hidden source text even with intact wrapping geometry', () => {
+  // Controlled browser-predicate fixture, not a native paint or WebView test.
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
+  function element(bounds, parentElement = null, textContent = '') {
+    return { parentElement, textContent, clientWidth: bounds.width, scrollWidth: bounds.width,
+      getBoundingClientRect: () => bounds, fragments: [bounds], children: [], style: {} }
+  }
+  const html = element(rect(0, 0, 1040, 710))
+  const shell = element(rect(0, 0, 1040, 710), html)
+  const pane = element(rect(5, 0, 1000, 700), shell)
+  const heading = element(rect(20, 10, 960, 230), pane)
+  const button = element(rect(700, 25, 120, 40), heading)
+  const settings = element(rect(20, 75, 960, 70), heading)
+  const project = element(rect(20, 150, 960, 60), heading)
+  const settingsLabel = element(rect(20, 75, 100, 10), settings)
+  const modelSpan = element(rect(20, 90, 960, 35), settings)
+  const literal = 'offline-fixture/primary-model:high,@backup:low'
+  const model = element(rect(120, 90, 200, 30), modelSpan, literal)
+  model.fragments = [rect(120, 90, 200, 10), rect(20, 110, 150, 10)]
+  modelSpan.fragments = [rect(20, 90, 300, 10), rect(20, 110, 150, 10)]
+  const projectLabel = element(rect(20, 150, 100, 10), project)
+  const projectModelSpan = element(rect(20, 165, 300, 10), project)
+  const projectModel = element(rect(120, 165, 100, 10), projectModelSpan)
+  settings.children = [settingsLabel, modelSpan]
+  project.children = [projectLabel, projectModelSpan]
+  settings.querySelector = css => css === 'code' ? model : null
+  settings.querySelectorAll = css => css === 'span,code' ? [...settings.children, model] : []
+  project.querySelectorAll = css => css === 'span,code' ? [...project.children, projectModel] : []
+  const nodes = { '.workspace-heading .workspace-new': button, '.workspace-launch-settings': settings,
+    '.workspace-launch-declaration': project, '.workspace-heading': heading, '.workspace-home': pane }
+  const context = {
+    innerWidth: 1040, innerHeight: 710,
+    getComputedStyle: node => ({ display: 'block', visibility: 'visible', opacity: '1', ...node.style }),
+    document: {
+      querySelector: css => nodes[css] ?? null,
+      createRange: () => { let node; return { selectNodeContents: el => { node = el }, getClientRects: () => node.fragments } },
+    },
+  }
+  const check = () => runInNewContext(plainNewLayout(literal), context)
+  assert.equal(check(), true, 'visible and wrapping')
+  for (const [node, property, value, description] of [
+    [model, 'opacity', '0', 'transparent settings selector with intact ranges'],
+    [model, 'visibility', 'hidden', 'hidden settings selector'],
+    [model, 'display', 'none', 'non-displayed settings selector'],
+    [settingsLabel, 'opacity', '0', 'transparent settings source label'],
+    [modelSpan, 'opacity', '0', 'transparent selector parent'],
+    [projectModel, 'opacity', '0', 'transparent project selector'],
+    [projectLabel, 'visibility', 'hidden', 'hidden project source label'],
+    [shell, 'opacity', '0', 'transparent ancestor even though container opacity is one'],
+  ]) {
+    node.style[property] = value
+    assert.equal(check(), false, description)
+    delete node.style[property]
+    assert.equal(check(), true, 'restored visibility')
+  }
+  const fragments = model.fragments
+  model.fragments = fragments.slice(0, 1)
+  assert.equal(check(), false, 'selector must still wrap')
+  model.fragments = fragments
+  assert.equal(check(), true)
+})
+
+test('ordinary New requires both sources, compact layout, one native click and the complete unforced PTY route', t => {
+  const valid = fixture(t, 'PlainNewSettings', 'Windows')
+  assert.equal(valid.finish().final.status, 'passed')
+  for (const requested of Object.keys(plans).filter(name => name !== 'PlainNewSettings')) {
+    assert.throws(() => beginScenario({ requested, scenarios: {} }, 'PlainNewSettings'), /scenario-contract/)
+  }
+  for (const row of valid.steps.filter(item => item.step.startsWith('plain-'))) {
+    const without = valid.steps.filter(item => item !== row)
+    for (const trace of [without, [row,...without], [row,...valid.steps]]) assert.equal(completeScenarios(valid.result, trace), false)
+  }
+  for (const field of [...Object.keys(observed.PlainNewSettings), 'argv']) {
+    const broken = fixture(t, 'PlainNewSettings')
+    broken.result.scenarios.PlainNewSettings[field] = field === 'argv' ? 'private' : null
+    save(broken.path, broken.result)
+    assert.deepEqual(broken.finish().final.scenarios.PlainNewSettings, { status: 'failed' })
+  }
+  assert.deepEqual(valid.finish('failure').final.scenarios.PlainNewSettings, { status: 'failed' })
+  const noImage = fixture(t, 'PlainNewSettings')
+  rmSync(join(noImage.evidence, 'plain-new-compact.png'))
+  assert.deepEqual(noImage.finish().final.scenarios.PlainNewSettings, { status: 'failed' })
+})
 
 test('ShakeHistory is opt-in and binds the reader, ordered jump and unchanged source', t => {
   const valid = fixture(t, 'ShakeHistory', 'Windows')

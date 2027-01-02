@@ -9,13 +9,47 @@ import { crc32, inflateSync } from 'node:zlib'
 import { regions, measuredScenes, validFrame, validScene } from './visual/regions.mjs'
 
 const all = ['Interface', 'Sessions', 'Markdown', 'Resume', 'Settings', 'Navigation', 'Terminal']
-const scenarioNames = [...all, 'TerminalMonitorSwap', 'SettingsFonts', 'SessionCopy', 'ProviderSettings', 'ContinuedResponse', 'ShakeHistory']
-const plans = { all, TerminalMonitorSwap: ['TerminalMonitorSwap'], ProviderSettings: ['ProviderSettings'], SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
+const scenarioNames = [...all, 'PlainNewSettings', 'TerminalMonitorSwap', 'SettingsFonts', 'SessionCopy', 'ProviderSettings', 'ContinuedResponse', 'ShakeHistory']
+const plans = { all, PlainNewSettings: ['PlainNewSettings'], TerminalMonitorSwap: ['TerminalMonitorSwap'], ProviderSettings: ['ProviderSettings'], SessionCopy: ['SessionCopy'], Sessions: ['Sessions', 'Resume'], Markdown: ['Sessions', 'Markdown'],
   ArchiveEnter: ['Sessions', 'Resume'], Interface: ['Interface'], Settings: ['Settings'], SettingsFonts: ['SettingsFonts'],
   ShakeHistory: ['ShakeHistory'], ContinuedResponse: ['ContinuedResponse'], Navigation: ['Navigation'], Terminal: ['Terminal'] }
 
 export function terminalProgram(requested) {
   return requested === 'ProviderSettings' ? 'synthetic offline metadata receiver' : 'synthetic offline PTY receiver'
+}
+
+// Browser-side probe used only by the explicit ordinary New witness.
+export function plainNewLayout(selector) {
+  return `(() => {
+    if (Math.abs(innerWidth - 1040) > 50 || Math.abs(innerHeight - 710) > 90) return false
+    const b = document.querySelector('.workspace-heading .workspace-new'), s = document.querySelector('.workspace-launch-settings'), p = document.querySelector('.workspace-launch-declaration'),
+      header = document.querySelector('.workspace-heading'), pane = document.querySelector('.workspace-home')
+    const within = (r, parent) => r.width > 0 && r.height > 0 && r.left >= parent.left - 1 &&
+      r.right <= parent.right + 1 && r.top >= parent.top - 1 && r.bottom <= parent.bottom + 1
+    const viewport = {left:0, top:0, right:innerWidth, bottom:innerHeight}
+    const shown = el => {
+      for (let node = el; node; node = node.parentElement) {
+        const style = getComputedStyle(node)
+        if (style.display === 'none' || style.visibility !== 'visible' || !(Number(style.opacity) > 0)) return false
+      }
+      return true
+    }
+    if (![b,s,p,header,pane].every(el => el && el.clientWidth && el.scrollWidth <= el.clientWidth + 1 &&
+        shown(el))) return false
+    // A hidden inline element still has textContent and may have Range fragments.
+    // Check both actual source descendants and every ancestor through the document.
+    if (![...s.querySelectorAll('span,code'), ...p.querySelectorAll('span,code')].every(shown)) return false
+    const heading = header.getBoundingClientRect()
+    if (![b,s,p].every(el => within(el.getBoundingClientRect(), heading) && within(el.getBoundingClientRect(), viewport))) return false
+    const model = s.querySelector('code')
+    if (!model || model.textContent !== ${JSON.stringify(selector)}) return false
+    const fragments = el => { const range = document.createRange(); range.selectNodeContents(el); return [...range.getClientRects()] }
+    const boxes = fragments(model)
+    if (new Set(boxes.map(r => Math.round(r.top))).size < 2) return false
+    return [s,p].every(row => [...row.children].every(child => {
+      const range = fragments(child); return range.length && range.every(r => within(r, row.getBoundingClientRect()) && within(r, viewport))
+    }))
+  })()`
 }
 
 const copySteps = ['copy-warning', 'copy-before-confirm', 'copy-persisted', 'copy-no-actor', 'copy-control']
@@ -48,6 +82,13 @@ export function beginScenario(result, name) {
 export function completeScenarios({ requested, scenarios }, steps) {
   if (typeof requested !== 'string' || !Object.hasOwn(plans, requested) || !scenarios || typeof scenarios !== 'object' || Array.isArray(scenarios)) return false
   const expected = plans[requested]
+  if (requested === 'PlainNewSettings') {
+    const route = steps.map(row => row?.step)
+    if (route.at(-1) === 'complete') route.pop()
+    return isDeepStrictEqual(route, ['fixture','launch','PlainNewSettings','plain-sources','plain-wrap','plain-actor',
+      'plain-click','plain-exit','PlainNewSettings-passed']) &&
+      isDeepStrictEqual(Object.keys(scenarios), expected) && scenarios.PlainNewSettings?.status === 'passed'
+  }
   if (requested === 'TerminalMonitorSwap') {
     const route = steps.map(row => row?.step)
     if (route.at(-1) === 'complete') route.pop()
@@ -137,6 +178,7 @@ export function save(path, data) {
 }
 
 const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-invalid result-missing diagnostics-invalid
+  plain-sources plain-wrap plain-actor plain-click plain-exit
   scenario-contract native-operation fixture launch saved-on-disk cleanup cleanup-failure failure complete
   swap-focus-setup swap-identity swap-wire swap-split swap-key swap-calibrated swap-layout swap-retarget-key swap-retargeted swap-enter swap-space swap-pointer swap-normal swap-closed
   nonempty-profile known-folders synthetic-surface action-ready owned-frame png viewport-overflow filtered-session
@@ -183,6 +225,8 @@ export function cleanSteps(raw) {
 }
 
 const observations = {
+  PlainNewSettings: { distinctSources: 2, orderedDescriptions: true, literalSelectorWrapped: true, compactNoOverflow: true,
+    interactiveEntriesBefore: 0, trustedNewClicks: 1, interactiveEntriesAfter: 1, ptyReady: 1, ptyExit: 1, explicitLaunchFlags: 0 },
   ShakeHistory: { exactReaderPath: true, dialogueOnlyRows: 3, orderedDividers: 2, ordinaryCustomRetained: true,
     markerCopyButtonsAbsent: true, rawSearchMatches: 0, latestDividerJump: true, sessionBytesUnchanged: true, terminalTabAbsent: true },
   ContinuedResponse: { exactReaderPath: true, genuineErrorOutcome: true, continuedPartialWithoutOutcome: true,
@@ -230,7 +274,7 @@ function expectedObservation(name, requested, platform) {
 
 function cleanScenarios(raw, requested, help, platform) {
   const scenarios = {}
-  for (const name of ['SessionCopy', 'SettingsFonts', 'ProviderSettings', 'TerminalMonitorSwap', 'ContinuedResponse', 'ShakeHistory'].includes(requested) ? [requested] : all) {
+  for (const name of ['PlainNewSettings', 'SessionCopy', 'SettingsFonts', 'ProviderSettings', 'TerminalMonitorSwap', 'ContinuedResponse', 'ShakeHistory'].includes(requested) ? [requested] : all) {
     const item = raw?.[name]
     if (!item) continue
     if (item.status !== 'passed') {
@@ -243,7 +287,7 @@ function cleanScenarios(raw, requested, help, platform) {
       scenarios[name] = help && isDeepStrictEqual(item, expected) ? expected : { status: 'failed' }
       continue
     }
-    if (name === 'ShakeHistory' || name === 'ContinuedResponse' || name === 'TerminalMonitorSwap' || name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
+    if (name === 'PlainNewSettings' || name === 'ShakeHistory' || name === 'ContinuedResponse' || name === 'TerminalMonitorSwap' || name === 'ProviderSettings' || name === 'SettingsFonts' || (requested === 'ArchiveEnter' && plans.ArchiveEnter.includes(name)) ||
       (name === requested && ['Settings', 'Markdown'].includes(name))) {
       const expected = { status: 'passed', ...expectedObservation(name, requested, platform) }
       scenarios[name] = isDeepStrictEqual(item, expected) ? structuredClone(expected) : { status: 'failed' }
@@ -263,6 +307,7 @@ function cleanScenarios(raw, requested, help, platform) {
 }
 
 const captures = {
+  PlainNewSettings: ['plain-new-compact.png'],
   ShakeHistory: ['shake-history.png'],
   ContinuedResponse: ['continued-response.png'],
   TerminalMonitorSwap: ['monitor-swap-compact.png'],
@@ -354,7 +399,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     terminalProgram: terminalProgram(env.SCENARIO), updater: 'out-of-scope' }
   const bound = Object.entries(identity(env)).every(([key, value]) => raw?.[key] === value)
   let brokenCapture = false
-  for (const image of env.SCENARIO === 'TerminalMonitorSwap' ? captures.TerminalMonitorSwap : env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : env.SCENARIO === 'ContinuedResponse' ? captures.ContinuedResponse : env.SCENARIO === 'ShakeHistory' ? captures.ShakeHistory : images) {
+  for (const image of env.SCENARIO === 'PlainNewSettings' ? captures.PlainNewSettings : env.SCENARIO === 'TerminalMonitorSwap' ? captures.TerminalMonitorSwap : env.SCENARIO === 'ProviderSettings' ? captures.ProviderSettings : env.SCENARIO === 'SessionCopy' ? captures.SessionCopy : env.SCENARIO === 'ContinuedResponse' ? captures.ContinuedResponse : env.SCENARIO === 'ShakeHistory' ? captures.ShakeHistory : images) {
     const capture = join(evidence, image)
     let bytes
     try {
@@ -415,6 +460,7 @@ export function finalize(env, outcome, readCopyHelp = checkedCopyHelp) {
     if (env.SCENARIO === 'Markdown' && result.scenarios.Markdown) result.scenarios.Markdown = { status: 'failed' }
     if (result.scenarios.ProviderSettings) result.scenarios.ProviderSettings = { status: 'failed' }
     if (result.scenarios.TerminalMonitorSwap) result.scenarios.TerminalMonitorSwap = { status: 'failed' }
+    if (result.scenarios.PlainNewSettings) result.scenarios.PlainNewSettings = { status: 'failed' }
     if (result.scenarios.SessionCopy) result.scenarios.SessionCopy = { status: 'failed' }
     if (result.scenarios.SettingsFonts) result.scenarios.SettingsFonts = { status: 'failed' }
     if (result.scenarios.ShakeHistory) result.scenarios.ShakeHistory = { status: 'failed' }
