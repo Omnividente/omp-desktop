@@ -4,6 +4,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { expect, it, vi } from "vitest"
 import { searchProjectDialogue } from "./api"
+import { t } from "./i18n"
 import { ProjectDialogueSearchDialog } from "./ProjectDialogueSearchDialog"
 import type { ProjectDialogueSearch, SessionSummary, WorkspaceSummary } from "./types"
 
@@ -95,6 +96,8 @@ it("does not display a hit under a session that replaced the submitted identity"
     )
     expect(container.querySelector(".project-dialogue-hit")).toBeNull()
     expect(container.textContent).toContain("The session changed")
+    expect(container.textContent).not.toContain("No sessions in this batch could be searched.")
+    expect(container.textContent).not.toContain(t("en", "projectDialogueNoResults"))
     expect(container.textContent).not.toContain("fixture old text")
     expect(onRead).not.toHaveBeenCalled()
   } finally {
@@ -373,6 +376,109 @@ it.each([
       expect(mock.mock.calls[2][1]).toHaveLength(20)
       expect(mock.mock.calls[2][1][0].sessionId).toBe("replacement")
       expect(mock.mock.calls[2][2]).toBe("new query")
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  },
+)
+
+it.each([
+  ["en", "No sessions in this batch could be searched."],
+  ["ru", "В этой группе не удалось проверить ни одной сессии."],
+  ["zh", "未能搜索本批次中的任何会话。"],
+] as const)(
+  "distinguishes zero coverage from a searched miss or failed request (%s)",
+  async (language, unsearched) => {
+    const mock = vi.mocked(searchProjectDialogue).mockReset()
+    const other = { ...workspace, key: "/other", path: "/other", name: "Other project" }
+    const otherSession = {
+      ...session,
+      projectKey: other.key,
+      cwd: other.path,
+      id: "other",
+      filePath: "/state/other.jsonl",
+    }
+    const skipped = { hits: [], scannedSessions: 0, partialSessions: 0, skippedSessions: 1 }
+    const noMatches = t(language, "projectDialogueNoResults")
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const submit = () =>
+      act(async () => container.querySelector<HTMLButtonElement>("button[type=submit]")!.click())
+    const status = () =>
+      [...container.querySelectorAll("[role=status]")].map((node) => node.textContent).join(" ")
+    const coverage = (scanned: number, partial: number, omitted: number) =>
+      t(language, "projectDialogueCoverage")
+        .replace("{scanned}", String(scanned))
+        .replace("{partial}", String(partial))
+        .replace("{skipped}", String(omitted))
+
+    try {
+      act(() =>
+        root.render(
+          <ProjectDialogueSearchDialog
+            language={language}
+            workspace={workspace}
+            workspaces={[workspace, other]}
+            sessions={[session, otherSession]}
+            onClose={vi.fn()}
+            onRead={vi.fn()}
+          />,
+        ),
+      )
+      const input = container.querySelector<HTMLInputElement>("input[type=search]")!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "fixture",
+        )
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+
+      for (const partial of [0, 1]) {
+        mock.mockResolvedValueOnce({
+          hits: [],
+          scannedSessions: 1,
+          partialSessions: partial,
+          skippedSessions: 0,
+        })
+        await submit()
+        expect(status()).toContain(coverage(1, partial, 0))
+        expect(container.textContent).toContain(noMatches)
+        expect(container.textContent).not.toContain(unsearched)
+      }
+
+      mock.mockResolvedValueOnce(skipped)
+      await submit()
+      expect(status()).toContain(coverage(0, 0, 1))
+      expect(status()).toContain(unsearched)
+      expect(container.textContent).not.toContain(noMatches)
+
+      const select = container.querySelector("select")!
+      act(() => {
+        select.value = [...select.options].find(
+          (item) => item.textContent === t(language, "projectDialogueAllVisible"),
+        )!.value
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(container.textContent).not.toContain(unsearched)
+      mock.mockRejectedValueOnce(new Error("Group unavailable")).mockResolvedValueOnce(skipped)
+      await submit()
+      expect(status()).toContain(coverage(0, 0, 2))
+      expect(status()).toContain(unsearched)
+      expect(container.textContent).not.toContain(noMatches)
+      expect(container.querySelector("[role=alert]")).toBeNull()
+
+      mock
+        .mockRejectedValueOnce(new Error("First group unavailable"))
+        .mockRejectedValueOnce(new Error("Other group unavailable"))
+      await submit()
+      expect(container.querySelector("[role=alert]")?.textContent).toContain(
+        "First group unavailable",
+      )
+      expect(container.textContent).not.toContain(unsearched)
+      expect(container.textContent).not.toContain(noMatches)
     } finally {
       act(() => root.unmount())
       container.remove()

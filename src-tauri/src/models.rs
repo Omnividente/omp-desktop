@@ -1056,7 +1056,7 @@ pub enum TranscriptEntryCategory {
     Compaction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TranscriptCompactionMethod {
     Remote,
@@ -1064,6 +1064,24 @@ pub enum TranscriptCompactionMethod {
     Handoff,
     Shake,
     Soft,
+    Spotlight,
+    Smolscan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TranscriptIdleTrigger {
+    ColdResume,
+    IdleTimer,
+    ModelSwitch,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptIdleCompaction {
+    pub trigger: TranscriptIdleTrigger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_from: Option<TranscriptCompactionMethod>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1131,6 +1149,8 @@ pub struct TranscriptEntry {
     pub context_tokens_after: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction_method: Option<TranscriptCompactionMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_compaction: Option<TranscriptIdleCompaction>,
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_model_event: Option<RecordedModelEvent>,

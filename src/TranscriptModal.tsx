@@ -149,6 +149,18 @@ const recordedCompactionMethods = {
   soft: "transcriptCompactionSoft",
 } as const
 
+const idleTriggerLabels = {
+  "cold-resume": "transcriptIdleColdResume",
+  "idle-timer": "transcriptIdleTimer",
+  "model-switch": "transcriptIdleModelSwitch",
+} as const
+
+function compactionMethodLabel(lang: Lang, method: TranscriptEntry["compactionMethod"]) {
+  if (method === "spotlight") return "Spotlight"
+  if (method === "smolscan") return "Smolscan"
+  return t(lang, (method && recordedCompactionMethods[method]) || "transcriptCompactionUnknown")
+}
+
 interface ReadingPosition {
   entryId: string
   index: number
@@ -2042,13 +2054,17 @@ export function TranscriptModal({
                         {t(lang, "transcriptCompactionNote")}
                         <span>
                           {t(lang, "transcriptCompactionMethod")}{" "}
-                          {t(
-                            lang,
-                            (entry.compactionMethod &&
-                              recordedCompactionMethods[entry.compactionMethod]) ||
-                              "transcriptCompactionUnknown",
-                          )}
+                          {compactionMethodLabel(lang, entry.compactionMethod)}
                         </span>
+                        {entry.idleCompaction && (
+                          <span>{t(lang, idleTriggerLabels[entry.idleCompaction.trigger])}</span>
+                        )}
+                        {entry.idleCompaction?.fallbackFrom && (
+                          <span>
+                            {t(lang, "transcriptIdleFallbackFrom")}{" "}
+                            {compactionMethodLabel(lang, entry.idleCompaction.fallbackFrom)}
+                          </span>
+                        )}
                         {entry.contextTokensBefore !== undefined && (
                           <span>
                             {t(lang, "transcriptCompactionBefore")}{" "}
