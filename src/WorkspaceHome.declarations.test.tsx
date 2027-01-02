@@ -24,6 +24,7 @@ function home(
   pinned = true,
   directoryMissing = false,
   lang: "en" | "ru" | "zh" = "en",
+  settings?: ComponentProps<typeof WorkspaceHome>["plainNewSettings"],
 ) {
   const props: ComponentProps<typeof WorkspaceHome> = {
     workspace: {
@@ -55,7 +56,7 @@ function home(
     onReadTranscript: vi.fn(),
     onReveal: vi.fn(),
   }
-  return <WorkspaceHome {...props} />
+  return <WorkspaceHome {...props} plainNewSettings={settings} />
 }
 function fields(selector: string | null, level: string | null) {
   const field = (value: string | null) =>
@@ -92,6 +93,84 @@ it.each(["en", "ru", "zh"] as const)(
     expect(launch).toHaveBeenCalledExactlyOnceWith()
   },
 )
+
+it.each([
+  ["en", "Last read from OMP settings", "Not specified"],
+  ["ru", "При последнем чтении настроек OMP", "Не указано"],
+  ["zh", "上次读取的 OMP 设置", "未指定"],
+] as const)(
+  "keeps the plain New settings preview separate from project data (%s)",
+  async (lang, source, empty) => {
+    const selector = "@slow:persistent,provider/other:high"
+    const role = {
+      role: "default",
+      selector,
+      model: null,
+      available: false,
+      status: "runtime",
+      detail: null,
+    }
+    const settings = { roles: [role], defaultThinkingLevel: "low" }
+    read.mockResolvedValue(fields("project/only", "high"))
+    await act(async () => root.render(home("one", true, false, lang, settings)))
+    const button = container.querySelector<HTMLButtonElement>(".workspace-new")!
+    const row = () => container.querySelector<HTMLElement>(".workspace-launch-settings")!
+    const project = container.querySelector<HTMLElement>(".workspace-launch-declaration")!
+    expect(button.getAttribute("aria-describedby")?.split(" ")).toEqual([row().id, project.id])
+    expect(row().firstElementChild?.textContent).toBe(source)
+    expect([...row().querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      selector,
+      "low",
+    ])
+    expect(row().textContent).not.toContain("project/only")
+    expect(project.textContent).toContain("project/only")
+    expect(project.textContent).not.toContain(selector)
+    act(() => button.click())
+    expect(launch).toHaveBeenCalledExactlyOnceWith()
+    await act(async () =>
+      root.render(home("one", false, false, lang, { roles: [], defaultThinkingLevel: null })),
+    )
+    expect(row().firstElementChild?.textContent).toBe(source)
+    expect(row().textContent!.split(empty)).toHaveLength(3)
+    expect(row().querySelector("code")).toBeNull()
+    expect(button.getAttribute("aria-describedby")).toBe(row().id)
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(async () => root.render(home("one", false, true, lang, settings)))
+    expect(row()).toBeNull()
+  },
+)
+
+it("shows an unknown literal without resolving it, but never expands an unbounded or unsafe value", async () => {
+  const render = (selector: string) =>
+    act(async () =>
+      root.render(
+        home("one", false, false, "en", {
+          roles: [
+            {
+              role: "default",
+              selector,
+              model: null,
+              available: false,
+              status: "missing",
+              detail: null,
+            },
+          ],
+          defaultThinkingLevel: "future-level",
+        }),
+      ),
+    )
+  const row = () => container.querySelector(".workspace-launch-settings")!
+  const long = "provider/" + "a".repeat(220)
+  await render(long)
+  expect(row().querySelector("code")?.textContent).toBe(long)
+  for (const unsafe of ["x".repeat(257), "fake\u202econtrol", "a\nb"]) {
+    await render(unsafe)
+    expect(row().textContent).toContain("Cannot preview this value")
+    expect(row().textContent).not.toContain(unsafe)
+    expect(row().textContent).toContain("future-level")
+  }
+  expect(read).not.toHaveBeenCalled()
+})
 
 it("discards stale A after B and a second A, never substituting a cached pair while loading", async () => {
   const a = deferred(),

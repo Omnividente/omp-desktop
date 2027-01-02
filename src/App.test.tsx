@@ -2307,9 +2307,284 @@ describe("App lifecycle serialization", () => {
         },
       )
 
+      const plainNewRow = () => container.querySelector(".workspace-launch-settings")
+      const originalHome = {
+        ...bootstrap,
+        runtime: { ...bootstrap.runtime, ompVersion: "omp/19.6.1" },
+      }
+      const submitAndCloseSettings = async (choice: "font" | "high" | "low") => {
+        await act(async () => element(".runtime-pill").click())
+        if (choice === "font") {
+          await act(async () => element("#settings-tab-general").click())
+          await choose(element<HTMLSelectElement>("#app-font-size"), "18")
+        } else {
+          await act(async () => element("#settings-tab-behavior").click())
+          await choose(element<HTMLSelectElement>("#thinking-level"), choice)
+        }
+        await act(async () => element(".settings-actions .primary").click())
+        await act(async () => element(".settings-actions .secondary").click())
+      }
+
+      it.each(["same", "changed-provider", "uncertain"] as const)(
+        "preserves the plain New settings preview only after confirmed Desktop-only Save (%s)",
+        async (outcome) => {
+          const pending = deferred<SettingsSavePayload>()
+          vi.mocked(api.saveSettingsBundle).mockReturnValueOnce(pending.promise)
+          await act(async () => root.render(<App />))
+          expect(plainNewRow()?.textContent).toContain(initialModel)
+          await submitAndCloseSettings("font")
+          expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              ompConfig: null,
+              update: expect.objectContaining({ appFontSize: 18 }),
+            }),
+          )
+          expect(plainNewRow()).toBeNull()
+          if (outcome === "uncertain") {
+            const before = vi.mocked(api.bootstrap).mock.calls.length
+            vi.mocked(api.desktopUpdateReconcileSettings).mockResolvedValueOnce(desktopUpdate)
+            vi.mocked(api.bootstrap).mockRejectedValueOnce(
+              new Error("synthetic reconciliation failure"),
+            )
+            await act(async () => pending.reject(new Error("synthetic receipt lost")))
+            expect(api.bootstrap).toHaveBeenCalledTimes(before + 1)
+          } else {
+            await act(async () =>
+              pending.resolve({
+                bootstrap: {
+                  ...originalHome,
+                  settings: {
+                    ...originalHome.settings,
+                    appFontSize: 18,
+                    providerEnvKeys: outcome === "same" ? [] : ["SYNTHETIC_KEY"],
+                  },
+                },
+                ompConfig: null,
+              }),
+            )
+          }
+          if (outcome === "same") expect(plainNewRow()?.textContent).toContain(initialModel)
+          else expect(plainNewRow()).toBeNull()
+          expect(api.loadOmpConfig).toHaveBeenCalledTimes(1)
+          expect(api.startTerminal).not.toHaveBeenCalled()
+        },
+      )
+
+      it.each([
+        ["older-first", "low"],
+        ["newer-first", "low"],
+        ["older-first", "font"],
+        ["newer-first", "font"],
+      ] as const)(
+        "keeps the plain New settings preview clear after overlapping Save receipts (%s, %s)",
+        async (order, secondChoice) => {
+          const first = deferred<SettingsSavePayload>(),
+            second = deferred<SettingsSavePayload>()
+          vi.mocked(api.saveSettingsBundle)
+            .mockReturnValueOnce(first.promise)
+            .mockReturnValueOnce(second.promise)
+          await act(async () => root.render(<App />))
+          await submitAndCloseSettings("high")
+          await submitAndCloseSettings(secondChoice)
+          expect(api.saveSettingsBundle).toHaveBeenCalledTimes(2)
+          const [one, two] = vi.mocked(api.saveSettingsBundle).mock.calls.map(([r]) => r)
+          expect(one.ompConfig?.defaultThinkingLevel).toBe("high")
+          if (secondChoice === "font") expect(two.ompConfig).toBeNull()
+          else expect(two.ompConfig?.defaultThinkingLevel).toBe("low")
+          const settleOne = () =>
+            first.resolve({ bootstrap: originalHome, ompConfig: config("firstAck") })
+          const settleTwo = () =>
+            second.resolve({
+              bootstrap: originalHome,
+              ompConfig: secondChoice === "font" ? null : config("secondAck"),
+            })
+          for (const settle of order === "older-first"
+            ? [settleOne, settleTwo]
+            : [settleTwo, settleOne]) {
+            await act(async () => settle())
+            expect(plainNewRow()).toBeNull()
+          }
+          await act(async () => element(".runtime-pill").click())
+          invokeMock.mockImplementation(async (command) => {
+            if (command === "recheck_omp_runtime") return originalHome.runtime
+            if (command === "refresh_omp_config") return config("fresh-after-overlap")
+          })
+          await act(async () => element(".runtime-card > button").click())
+          await act(async () => element(".settings-actions .secondary").click())
+          expect(plainNewRow()?.textContent).toContain("provider/fresh-after-overlap")
+          expect(api.startTerminal).not.toHaveBeenCalled()
+        },
+      )
+
+      it.each(["ack", "uncertain"] as const)(
+        "keeps the plain New settings preview clear after Save and Cancel until a fresh receipt (%s)",
+        async (outcome) => {
+          const pending = deferred<SettingsSavePayload>()
+          vi.mocked(api.saveSettingsBundle).mockReturnValueOnce(pending.promise)
+          const row = () => container.querySelector(".workspace-launch-settings")
+          await act(async () => root.render(<App />))
+          expect(row()?.textContent).toContain(initialModel)
+          await act(async () => element(".runtime-pill").click())
+          await act(async () => element("#settings-tab-models").click())
+          await act(async () => element('[data-role="default"] .model-picker-trigger').click())
+          const next = [
+            ...container.querySelectorAll<HTMLButtonElement>(".model-picker-option"),
+          ].find((button) => button.querySelector("small")?.textContent === selected.model)!
+          await act(async () => next.click())
+          await act(async () => element(".settings-actions .primary").click())
+          expect(api.saveSettingsBundle).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              ompConfig: expect.objectContaining({ roles: { default: selected.model } }),
+            }),
+          )
+          await act(async () => element(".settings-actions .secondary").click())
+          expect(row()).toBeNull()
+
+          // A separate Settings read begun while the write is unsettled cannot certify A.
+          await act(async () => element(".runtime-pill").click())
+          const currentRuntime = { ...bootstrap.runtime, ompVersion: "omp/19.6.1" }
+          invokeMock.mockImplementation(async (command) => {
+            if (command === "recheck_omp_runtime") return currentRuntime
+            if (command === "refresh_omp_config") return catalog()
+          })
+          await act(async () => element(".runtime-card > button").click())
+          expect(invokeMock).toHaveBeenCalledWith("refresh_omp_config", undefined, undefined)
+          await act(async () => element(".settings-actions .secondary").click())
+          expect(row()).toBeNull()
+          if (outcome === "ack") {
+            await act(async () =>
+              pending.resolve({
+                bootstrap: { ...bootstrap, runtime: currentRuntime },
+                ompConfig: config("Actual"),
+              }),
+            )
+            expect(row()?.textContent).toContain(selected.model)
+            expect(row()?.textContent).not.toContain(initialModel)
+          } else {
+            const before = vi.mocked(api.bootstrap).mock.calls.length
+            vi.mocked(api.desktopUpdateReconcileSettings).mockResolvedValueOnce(desktopUpdate)
+            vi.mocked(api.bootstrap).mockRejectedValueOnce(
+              new Error("synthetic reconciliation failure"),
+            )
+            await act(async () => pending.reject(new Error("synthetic receipt lost")))
+            expect(api.bootstrap).toHaveBeenCalledTimes(before + 1)
+            expect(row()).toBeNull()
+          }
+          expect(api.startTerminal).not.toHaveBeenCalled()
+        },
+      )
+
+      it.each(["B", "A"] as const)(
+        "does not certify a shared old settings flight as the plain New settings preview for root %s",
+        async (destination) => {
+          const actual = await vi.importActual<typeof api>("./api")
+          const pending = deferred<OmpConfigSnapshot>()
+          const loads = vi.fn(() => pending.promise)
+          // Use the real request coalescer, not two mock resolves with identical bytes.
+          vi.mocked(api.loadOmpConfig).mockImplementation(actual.loadOmpConfig)
+          invokeMock.mockImplementation(async (command) => {
+            if (command === "load_omp_config") return loads()
+          })
+          const runtime = { ...bootstrap.runtime, ompVersion: "omp/19.8.6" }
+          vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+          await act(async () => root.render(<App />))
+          expect(loads).toHaveBeenCalledTimes(1)
+          for (const sessionRoot of destination === "A" ? ["B", runtime.sessionRoot] : ["B"]) {
+            vi.mocked(api.bootstrap).mockResolvedValue({
+              ...bootstrap,
+              runtime: { ...runtime, sessionRoot },
+            })
+            await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+          }
+          await act(async () => element(".runtime-pill").click())
+          expect(vi.mocked(api.loadOmpConfig).mock.calls.length).toBeGreaterThan(1)
+          expect(loads).toHaveBeenCalledTimes(1)
+          await act(async () => pending.resolve(config("old-root")))
+          await act(async () => element(".settings-actions .secondary").click())
+          expect(container.querySelector(".workspace-launch-settings")).toBeNull()
+          expect(api.startTerminal).not.toHaveBeenCalled()
+        },
+      )
+
+      it("replaces the plain New settings preview on a same-executable profile refresh and hides it on failure", async () => {
+        const first = {
+          ...config("profile-A"),
+          resumeProfileScope: { profilesRoot: "/fixture", catalogProfile: "A" },
+        }
+        const second = {
+          ...config("profile-B"),
+          resumeProfileScope: { profilesRoot: "/fixture", catalogProfile: "B" },
+          defaultThinkingLevel: "persistent",
+        }
+        vi.mocked(api.loadOmpConfig).mockResolvedValue(first)
+        const runtime = { ...bootstrap.runtime, ompVersion: "omp/19.8.6" }
+        vi.mocked(api.bootstrap).mockResolvedValue({ ...bootstrap, runtime })
+        const row = () => container.querySelector(".workspace-launch-settings")
+        await act(async () => root.render(<App />))
+        expect(row()?.textContent).toContain("provider/profile-A")
+        const refresh = async (result: OmpConfigSnapshot | null) => {
+          await act(async () => element(".runtime-pill").click())
+          invokeMock.mockImplementation(async (command) => {
+            if (command === "recheck_omp_runtime") return runtime
+            if (command === "refresh_omp_config") {
+              if (!result) throw new Error("synthetic read failure")
+              return result
+            }
+          })
+          await act(async () => element(".runtime-card > button").click())
+          await act(async () => element(".settings-actions .secondary").click())
+        }
+        await refresh(second)
+        expect(row()?.textContent).toContain("provider/profile-B")
+        expect(row()?.textContent).toContain("persistent")
+        expect(row()?.textContent).not.toContain("profile-A")
+        await refresh(null)
+        expect(row()).toBeNull()
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        assertNoWrites()
+      })
+
+      it("invalidates the plain New settings preview on a session-root round trip without reading OMP again", async () => {
+        const first = { ...bootstrap, runtime: { ...bootstrap.runtime, ompVersion: "omp/19.8.6" } }
+        vi.mocked(api.bootstrap).mockResolvedValue(first)
+        await act(async () => root.render(<App />))
+        expect(element(".workspace-launch-settings").textContent).toContain(initialModel)
+        for (const sessionRoot of ["C:/isolated/other-root", first.runtime.sessionRoot]) {
+          vi.mocked(api.bootstrap).mockResolvedValue({
+            ...first,
+            runtime: { ...first.runtime, sessionRoot },
+          })
+          await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+          expect(container.querySelector(".workspace-launch-settings")).toBeNull()
+        }
+        expect(api.loadOmpConfig).toHaveBeenCalledTimes(1)
+        assertNoWrites()
+      })
+
+      it("never shows the old plain New settings preview while a replacement executable is loading or failed", async () => {
+        vi.mocked(api.loadOmpConfig).mockResolvedValue(config("old-exe"))
+        await act(async () => root.render(<App />))
+        const row = () => container.querySelector(".workspace-launch-settings")
+        expect(row()?.textContent).toContain("provider/old-exe")
+        const pending = deferred<OmpConfigSnapshot>()
+        vi.mocked(api.loadOmpConfig).mockReturnValueOnce(pending.promise)
+        vi.mocked(api.bootstrap).mockResolvedValue({
+          ...bootstrap,
+          runtime: { ...bootstrap.runtime, ompExecutable: "other/omp.exe" },
+        })
+        await act(async () => element(`button[title="${t("ru", "refresh")}"]`).click())
+        expect(row()).toBeNull()
+        await act(async () => pending.reject(new Error("synthetic read failure")))
+        expect(row()).toBeNull()
+        expect(element<HTMLButtonElement>(".workspace-heading .workspace-new").disabled).toBe(false)
+        expect(api.startTerminal).not.toHaveBeenCalled()
+        assertNoWrites()
+      })
+
       it("leaves ordinary New with no explicit model or reasoning override", async () => {
         await act(async () => root.render(<App />))
         expect(action().disabled).toBe(false)
+        expect(element(".workspace-launch-settings").textContent).toContain(initialModel)
         await act(async () =>
           element<HTMLButtonElement>(".workspace-heading .workspace-new").click(),
         )
@@ -2321,6 +2596,24 @@ describe("App lifecycle serialization", () => {
           null,
           false,
         )
+        assertNoWrites()
+      })
+
+      it("preserves the plain New settings preview in the overview with a terminal open", async () => {
+        await act(async () => root.render(<App />))
+        await act(async () =>
+          element<HTMLButtonElement>(".workspace-heading .workspace-new").click(),
+        )
+        await act(async () => element(".workspace-overview-button").click())
+        const button = element<HTMLButtonElement>(".workspace-heading .workspace-new")
+        button.focus()
+        expect(document.activeElement).toBe(button)
+        const described = (button.getAttribute("aria-describedby") ?? "")
+          .split(" ")
+          .map((id) => document.getElementById(id)?.textContent)
+        expect(described.some((text) => text?.includes(initialModel))).toBe(true)
+        expect(api.startTerminal).toHaveBeenCalledTimes(1)
+        expect(api.loadOmpConfig).toHaveBeenCalledTimes(1)
         assertNoWrites()
       })
 

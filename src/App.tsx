@@ -315,6 +315,11 @@ function reconnectPathMatches(left: string, right: string, platform: string): bo
     : left.replace(/\/+$/, "") === right.replace(/\/+$/, "")
 }
 
+function previewSettingsScope(settings: BootstrapPayload["settings"]) {
+  // Names only; no provider values are exposed in bootstrap snapshots.
+  return JSON.stringify([settings.ompExecutable, settings.sessionRoot, settings.providerEnvKeys])
+}
+
 function explicitResumeModelAvailable(
   snapshot: OmpConfigSnapshot | null,
   override: StartupModelSelection,
@@ -881,6 +886,48 @@ function App() {
   const [ompConfigAttempt, setOmpConfigAttempt] = useState(0)
   const ompConfigRequestRef = useRef(0)
   const ompConfigBaselineRef = useRef<{ runtime: OmpConfigRuntime; loadedAt: number } | null>(null)
+  // A settings read may fail or be overtaken by a newer read without changing
+  // the runtime. Only a completed read (or saved bundle), not a catalog edit,
+  // can describe plain New. This receipt never controls the launch.
+  const plainNewRead = useRef(0)
+  const plainNewContext = useRef({})
+  const pendingPlainNewSaves = useRef(
+    new Map<number, { desktopScope: string | null; overlaps: boolean }>(),
+  )
+  const plainNewReceipt = useRef<{ snapshot: OmpConfigSnapshot; sessionRoot: string } | null>(null)
+  const invalidatePlainNewContext = useCallback(() => {
+    plainNewContext.current = {}
+    ++plainNewRead.current
+    plainNewReceipt.current = null
+  }, [])
+  const finishPlainNewSave = useCallback(
+    (generation?: number, confirmed?: BootstrapPayload["settings"]) => {
+      if (generation === undefined) return false
+      const save = pendingPlainNewSaves.current.get(generation)
+      if (!save) return false
+      pendingPlainNewSaves.current.delete(generation)
+      if (save.overlaps || !confirmed || save.desktopScope !== previewSettingsScope(confirmed)) {
+        invalidatePlainNewContext()
+      }
+      return !save.overlaps
+    },
+    [invalidatePlainNewContext],
+  )
+  const beginPlainNewRead = useCallback(() => {
+    const read = ++plainNewRead.current
+    plainNewReceipt.current = null
+    let eligible = pendingPlainNewSaves.current.size === 0
+    return {
+      context: plainNewContext.current,
+      rejectSharedRead: () => {
+        eligible = false
+      },
+      record: (snapshot: OmpConfigSnapshot, sessionRoot: string) => {
+        if (eligible && read === plainNewRead.current)
+          plainNewReceipt.current = { snapshot, sessionRoot }
+      },
+    }
+  }, [])
   const acceptOmpConfig = useCallback((snapshot: OmpConfigSnapshot, runtime: OmpConfigRuntime) => {
     ++ompConfigRequestRef.current
     ompConfigBaselineRef.current = { runtime, loadedAt: Date.now() }
@@ -932,9 +979,13 @@ function App() {
     setOmpConfigLoading(Boolean(ompAvailable))
     if (!ompAvailable || ompExecutable === undefined) return
     const runtime = { ompAvailable, ompExecutable, ompVersion: ompVersion ?? null }
-    void loadOmpConfig(runtime)
+    const record = beginPlainNewRead()
+    const sessionRoot = titlePayloadRef.current?.runtime.sessionRoot
+    void loadOmpConfig(runtime, record)
       .then((snapshot) => {
-        if (current()) acceptOmpConfig(snapshot, runtime)
+        if (!current()) return
+        if (sessionRoot !== undefined) record.record(snapshot, sessionRoot)
+        acceptOmpConfig(snapshot, runtime)
       })
       .catch((error) => {
         if (current()) setOmpConfigError(errorMessage(error, langRef.current))
@@ -945,7 +996,14 @@ function App() {
     return () => {
       disposed = true
     }
-  }, [acceptOmpConfig, ompConfigAttempt, ompAvailable, ompExecutable, ompVersion])
+  }, [
+    acceptOmpConfig,
+    beginPlainNewRead,
+    ompConfigAttempt,
+    ompAvailable,
+    ompExecutable,
+    ompVersion,
+  ])
   const railMode = payload?.settings.railMode ?? "expanded"
   const {
     transcriptSession,
@@ -1270,19 +1328,27 @@ function App() {
     [sendPendingInitialInput],
   )
 
-  const acceptRuntimeIdentity = useCallback((runtime: BootstrapPayload["runtime"]) => {
-    const runtimeKey = JSON.stringify([
-      runtime.ompAvailable,
-      runtime.ompExecutable,
-      runtime.ompVersion,
-    ])
-    if (runtimeKey !== updateRuntimeKeyRef.current) {
-      // Invalidate before React commits this payload, including batched IPC replies.
-      ++updateCheckRequestRef.current
-      updateRuntimeKeyRef.current = runtimeKey
-      setCheckingUpdate(false)
-    }
-  }, [])
+  const acceptRuntimeIdentity = useCallback(
+    (runtime: BootstrapPayload["runtime"]) => {
+      const runtimeKey = JSON.stringify([
+        runtime.ompAvailable,
+        runtime.ompExecutable,
+        runtime.ompVersion,
+      ])
+      if (
+        titlePayloadRef.current?.runtime.sessionRoot !== runtime.sessionRoot ||
+        runtimeKey !== updateRuntimeKeyRef.current
+      )
+        invalidatePlainNewContext()
+      if (runtimeKey !== updateRuntimeKeyRef.current) {
+        // Invalidate before React commits this payload, including batched IPC replies.
+        ++updateCheckRequestRef.current
+        updateRuntimeKeyRef.current = runtimeKey
+        setCheckingUpdate(false)
+      }
+    },
+    [invalidatePlainNewContext],
+  )
 
   const applyPayload = useCallback(
     (next: BootstrapPayload, preferredWorkspace?: string, rejected?: SavedSessionIdentity) => {
@@ -1404,6 +1470,7 @@ function App() {
 
   const handleSettingsSaved = useCallback(
     (result: SettingsSavePayload, generation?: number) => {
+      const canReportBundle = finishPlainNewSave(generation, result.bootstrap.settings)
       if (generation !== undefined && generation !== settingsSaveGenerationRef.current) return
       if (result.ompConfig) {
         acceptOmpConfig(result.ompConfig, result.bootstrap.runtime)
@@ -1420,8 +1487,18 @@ function App() {
         setOmpConfigAttempt((attempt) => attempt + 1)
       }
       applyPayload(result.bootstrap)
+      if (canReportBundle && result.ompConfig)
+        beginPlainNewRead().record(result.ompConfig, result.bootstrap.runtime.sessionRoot)
     },
-    [acceptOmpConfig, applyPayload, ompAvailable, ompExecutable, ompVersion],
+    [
+      acceptOmpConfig,
+      applyPayload,
+      beginPlainNewRead,
+      finishPlainNewSave,
+      ompAvailable,
+      ompExecutable,
+      ompVersion,
+    ],
   )
 
   const changeRailMode = useCallback(
@@ -5637,10 +5714,9 @@ function App() {
 
   const canChooseLaunchModel =
     payload.runtime.ompAvailable && supportsOneTimeLaunch(payload.runtime.ompVersion)
-  const launchCatalogIsCurrent = () => {
+  const configRuntimeIsCurrent = () => {
     const baseline = ompConfigBaselineRef.current?.runtime
     return (
-      canChooseLaunchModel &&
       !ompConfigLoading &&
       !refreshing &&
       !runtimeRecheckInFlight.current &&
@@ -5649,6 +5725,15 @@ function App() {
       baseline.ompVersion === payload.runtime.ompVersion
     )
   }
+  const launchCatalogIsCurrent = () => canChooseLaunchModel && configRuntimeIsCurrent()
+  const plainNewSettingsCurrent =
+    !!ompConfig &&
+    pendingPlainNewSaves.current.size === 0 &&
+    !settingsOpen &&
+    !ompConfigError &&
+    configRuntimeIsCurrent() &&
+    plainNewReceipt.current?.snapshot === ompConfig &&
+    plainNewReceipt.current.sessionRoot === payload.runtime.sessionRoot
   const oneTimeLaunchIsCurrent = () =>
     oneTimeLaunch &&
     launchCatalogIsCurrent() &&
@@ -6197,6 +6282,7 @@ function App() {
           launching={installingClientUpdate ? "desktop-update" : launching}
           installingDesktopUpdate={installingClientUpdate}
           ompConfig={ompConfig}
+          plainNewSettingsCurrent={plainNewSettingsCurrent}
           onDiscardSwitchRecovery={(terminalId) => void discardRecoveredSwitchInput(terminalId)}
           onCloseTab={closeTab}
           tabsWithNewAnswers={
@@ -6514,18 +6600,31 @@ function App() {
           }
           onClose={() => setSettingsOpenedAt(null)}
           onConfigLoaded={acceptOmpConfig}
+          onConfigReadStarted={beginPlainNewRead}
           onRuntimeVersion={acceptExtensionVersion}
           onError={showError}
           onNotice={showNotice}
-          onSaveStarted={() => {
+          onSaveStarted={(desktopOnly) => {
             ++payloadRevisionRef.current
             ++refreshRequestRef.current
             setRefreshing(false)
-            return ++settingsSaveGenerationRef.current
+            const generation = ++settingsSaveGenerationRef.current
+            const saves = pendingPlainNewSaves.current
+            const overlaps = saves.size > 0
+            for (const save of saves.values()) save.overlaps = true
+            const desktopScope =
+              desktopOnly && !overlaps ? previewSettingsScope(payload.settings) : null
+            saves.set(generation, { desktopScope, overlaps })
+            if (desktopScope === null) invalidatePlainNewContext()
+            return generation
           }}
-          onReconciled={(actual, generation) =>
+          onSaveFinished={finishPlainNewSave}
+          onReconciled={(actual, generation) => {
+            if (generation === undefined || generation === settingsSaveGenerationRef.current) {
+              invalidatePlainNewContext()
+            }
             handleSettingsSaved({ bootstrap: actual, ompConfig: null }, generation)
-          }
+          }}
           onSaved={handleSettingsSaved}
           onRecheckRuntime={recheckRuntime}
           recheckingRuntime={recheckingRuntime}

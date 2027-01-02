@@ -354,6 +354,8 @@ export const UI_TEXT = {
     projectDraftReplaceHint:
       "Есть сохранённый черновик. Можно поставить в редактор текст из истории вместо него. Сохранённый черновик изменится только по кнопке «Сохранить».",
     btnNewSession: "Новая сессия",
+    launchSettingsSource: "При последнем чтении настроек OMP",
+    launchSettingsUnspecified: "Не указано",
     launchDeclarationFile: "Прочитано из",
     launchDeclarationMissing: "В проекте нет файла",
     launchDeclarationReading: "Читаю",
@@ -2113,6 +2115,8 @@ export const UI_TEXT = {
     projectDraftReplaceHint:
       "You have a saved draft. You can replace the editor text with the message from history. The saved draft changes only when you save.",
     btnNewSession: "New session",
+    launchSettingsSource: "Last read from OMP settings",
+    launchSettingsUnspecified: "Not specified",
     launchDeclarationFile: "Read from",
     launchDeclarationMissing: "No project file at",
     launchDeclarationReading: "Reading",
@@ -3888,6 +3892,8 @@ export const UI_TEXT = {
     projectDraftReplaceHint:
       "已有保存的草稿。你可以用历史消息替换编辑器中的文本。只有保存后，已保存的草稿才会改变。",
     btnNewSession: "新建会话",
+    launchSettingsSource: "上次读取的 OMP 设置",
+    launchSettingsUnspecified: "未指定",
     launchDeclarationFile: "读取自",
     launchDeclarationMissing: "项目中没有此文件：",
     launchDeclarationReading: "正在读取",

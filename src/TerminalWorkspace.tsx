@@ -64,6 +64,7 @@ interface TerminalWorkspaceProps {
   monitorSwapBlocked?: boolean
   installingDesktopUpdate: boolean
   ompConfig: OmpConfigSnapshot | null
+  plainNewSettingsCurrent?: boolean
   runtime: RuntimeInfo
   runtimeStatusByTerminal: Record<string, RuntimeHealthStatus>
   selectedSession: SessionSummary | null
@@ -200,6 +201,7 @@ export function TerminalWorkspace({
   installingDesktopUpdate,
   monitorSwapBlocked = false,
   ompConfig,
+  plainNewSettingsCurrent,
   runtime,
   runtimeStatusByTerminal,
   selectedSession,
@@ -543,6 +545,7 @@ export function TerminalWorkspace({
           onChooseLaunchModel={onChooseLaunchModel}
           launchModelChoiceDisabled={launchModelChoiceDisabled}
           models={ompConfig?.models}
+          plainNewSettings={plainNewSettingsCurrent ? ompConfig : null}
           onLaunchWithSavedModel={onLaunchWithSavedModel}
           onAddWorktree={onAddWorktree}
           onOpenFolder={onOpenFolder}
@@ -1150,6 +1153,7 @@ export function TerminalWorkspace({
               onChooseLaunchModel={onChooseLaunchModel}
               launchModelChoiceDisabled={launchModelChoiceDisabled}
               models={ompConfig?.models}
+              plainNewSettings={plainNewSettingsCurrent ? ompConfig : null}
               onLaunchWithSavedModel={onLaunchWithSavedModel}
               onAddWorktree={onAddWorktree}
               onOpenFolder={onOpenFolder}

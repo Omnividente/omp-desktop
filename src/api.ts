@@ -45,7 +45,15 @@ export const OMP_CONFIG_STALE_MS = 10 * 60_000
 
 export type OmpConfigRuntime = Pick<RuntimeInfo, "ompAvailable" | "ompExecutable" | "ompVersion">
 
+// Optional consumer evidence only. A shared IPC call still serves all callers,
+// but a read begun before this preview context cannot certify its settings.
+export interface OmpConfigReadWitness {
+  context: object
+  rejectSharedRead: () => void
+}
+
 let ompConfigFlight: {
+  previewContext?: object
   runtime: OmpConfigRuntime
   request: Promise<OmpConfigSnapshot>
 } | null = null
@@ -724,32 +732,40 @@ export function listCodexSessions(): Promise<CodexSessionSummary[]> {
   return invoke("list_codex_sessions")
 }
 
-export function loadOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnapshot> {
+export function loadOmpConfig(
+  runtime: OmpConfigRuntime,
+  witness?: OmpConfigReadWitness,
+): Promise<OmpConfigSnapshot> {
   if (
     ompConfigFlight &&
     ompConfigFlight.runtime.ompAvailable === runtime.ompAvailable &&
     ompConfigFlight.runtime.ompExecutable === runtime.ompExecutable &&
     ompConfigFlight.runtime.ompVersion === runtime.ompVersion
   ) {
+    if (witness && ompConfigFlight.previewContext !== witness.context) witness.rejectSharedRead()
     return ompConfigFlight.request
   }
-  return requestOmpConfig(runtime, "load_omp_config")
+  return requestOmpConfig(runtime, "load_omp_config", witness)
 }
 
-export function refreshOmpConfig(runtime: OmpConfigRuntime): Promise<OmpConfigSnapshot> {
+export function refreshOmpConfig(
+  runtime: OmpConfigRuntime,
+  witness?: OmpConfigReadWitness,
+): Promise<OmpConfigSnapshot> {
   // A changed runtime also triggers App's ordinary load. Let it share this
   // fresh request, but never let a manual refresh reuse an earlier read.
-  return requestOmpConfig(runtime, "refresh_omp_config")
+  return requestOmpConfig(runtime, "refresh_omp_config", witness)
 }
 
 function requestOmpConfig(
   runtime: OmpConfigRuntime,
   command: "load_omp_config" | "refresh_omp_config",
+  witness?: OmpConfigReadWitness,
 ): Promise<OmpConfigSnapshot> {
   const request = invoke<OmpConfigSnapshot>(command).finally(() => {
     if (ompConfigFlight?.request === request) ompConfigFlight = null
   })
-  ompConfigFlight = { runtime, request }
+  ompConfigFlight = { runtime, request, previewContext: witness?.context }
   return request
 }
 
