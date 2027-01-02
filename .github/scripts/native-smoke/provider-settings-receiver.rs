@@ -40,7 +40,7 @@ fn main() -> io::Result<()> {
     let args:Vec<_>=env::args().skip(1).collect();let args:Vec<_>=args.iter().map(String::as_str).collect();
     let read=|name:&str|->io::Result<String>{let p=root.join(name);plain(&p,false)?;if fs::metadata(&p)?.len()>8192{return Err(io::Error::other("fixture too large"));}fs::read_to_string(p)};
     match args.as_slice(){
-        ["--version"] | ["-v"]=>{audit(&root,"version")?;println!("19.9.1");}
+        ["--version"] | ["-v"]=>{audit(&root,"version")?;println!("19.9.2");}
         ["config","path"]=>{audit(&root,"path")?;println!("{}",root.join("agent").display());}
         ["config","list","--json"]=>{audit(&root,"config-json")?;print!("{}",read("roles.json")?);}
         ["config","list"]=>{audit(&root,"config-text")?;println!("modelRoles = synthetic");}

@@ -6,15 +6,29 @@ import { readEvidence } from './evidence.mjs'
 
 const ordered = 'local/lfm2.5-230m,  example-route/backup:high'
 const key = 'tiny'
-const raw = { modelRoles: { tiny: ordered }, 'retry.fallbackChains': { default: ['example-route/backup'], [key]: [] },
-  disabledProviders: ['paused-route'] }
+const glm='zai/glm-4.7'
+const raw = { modelRoles: { tiny: ordered, default: glm }, 'retry.fallbackChains': { default: ['example-route/backup'], [key]: [] },
+  'retry.usageAwareFallback': false, disabledProviders: ['paused-route'] }
 const model = (provider, id, kind) => ({ provider, id, kind, name: id, selector: provider + '/' + id, thinking: [] })
+// The pinned 19.9.2 public quota shape. All times are fresh for this runner
+// process; one numeric synthetic credential ID, no key, account name or endpoint.
+const now=Date.now(), hour=3_600_000
+const limit=(id,label,windowId,windowLabel,hours,unit,pct,feature=false)=>({
+  id:'zai:'+id+':'+windowId, label, scope:{provider:'zai',windowId,shared:!feature,...(feature && {tier:'zread'})},
+  window:{id:windowId,label:windowLabel,durationMs:hours*hour,resetsAt:now+hours*hour},
+  amount:{unit,usedFraction:pct/100,remainingFraction:1-pct/100}, status:pct===100?'exhausted':'ok'
+})
+const reports=[{provider:'zai',fetchedAt:now,metadata:{credentialId:41},limits:[
+  limit('features:zread','ZAI Zread Quota','1mo','Monthly',720,'requests',100,true),
+  limit('tokens','ZAI 5 Hours Token Quota','5h','5 Hours',5,'tokens',51),
+  limit('tokens','ZAI Weekly Token Quota','1w','Weekly',168,'tokens',38)
+]}]
 const fixture = {
-  'agent/config.yml': JSON.stringify({ modelRoles: raw.modelRoles, retry: { fallbackChains: raw['retry.fallbackChains'] }, disabledProviders: raw.disabledProviders })+'\n',
+  'agent/config.yml': JSON.stringify({ modelRoles: raw.modelRoles, retry: { fallbackChains: raw['retry.fallbackChains'], usageAwareFallback:false }, disabledProviders: raw.disabledProviders })+'\n',
   'agent/models.yml': JSON.stringify({ providers: { 'example-route': {}, 'empty-route': {} } })+'\n',
-  'roles.json': JSON.stringify(Object.fromEntries(Object.entries(raw).map(([k,value])=>[k,{type:k==='disabledProviders'?'array':'record',value}]))),
-  'models.json': JSON.stringify({models:[model('local','lfm2.5-230m','tiny'),model('example-route','backup','chat'),model('paused-route','paused','chat')]}),
-  'usage.json': JSON.stringify({ reports:[], disabledCredentials:[{provider:'example-route',id:1},{provider:'paused-route',id:2}] }),
+  'roles.json': JSON.stringify(Object.fromEntries(Object.entries(raw).map(([k,value])=>[k,{type:k==='disabledProviders'?'array':typeof value==='boolean'?'boolean':'record',value}]))),
+  'models.json': JSON.stringify({models:[model('local','lfm2.5-230m','tiny'),model('example-route','backup','chat'),model('paused-route','paused','chat'),model('zai','glm-4.7','chat')]}),
+  'usage.json': JSON.stringify({ generatedAt:now, reports, accountsWithoutUsage:[], disabledCredentials:[{provider:'example-route',id:1},{provider:'paused-route',id:2}] }),
 }
 const hash = data => createHash('sha256').update(data).digest('hex')
 const digest = Object.fromEntries(Object.entries(fixture).map(([name,value])=>[name,hash(value)]))
@@ -66,6 +80,7 @@ export const providerLabelsProbe = `(() => {
     ['example-route','auth-error','authentication error',1,true],
     ['paused-route','disabled','disabled',1,false],
     ['empty-route','missing','models not found',0,true],
+    ['zai','limited','chat estimate',1,true],
   ].every(([id,status,expected,count,enabled])=>{
     const found=rows.filter(row=>row.querySelector('.provider-credential-main strong')?.textContent===id)
     if(found.length!==1)return false
@@ -76,6 +91,81 @@ export const providerLabelsProbe = `(() => {
       tally.textContent==='models: '+count && toggle?.checked===enabled)
   })
 })()`
+
+// These literals only inspect an owned synthetic WebView. No arbitrary DOM text
+// leaves it: successful results contain an allowlisted selector or three numbers.
+const visible = `
+  const one=(el,css)=>{ const a=el?.querySelectorAll(css); return a?.length===1 ? a[0] : null }
+  const hit=el=>{
+    if(!el || el.closest('[hidden],[inert]')) return false
+    for(let n=el;n;n=n.parentElement) {
+      const s=getComputedStyle(n)
+      if(s.display==='none' || s.visibility!=='visible' || !(Number(s.opacity)>0)) return false
+    }
+    const r=el.getBoundingClientRect()
+    return r.width>0 && r.height>0 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+  }
+  const reads=(el,label)=>hit(el) && el.textContent===label
+`
+export const zaiRoleProbe = `(() => { ${visible}
+  const role=one(document,'[data-role="default"]')
+  const trigger=one(role,'.model-picker-trigger')
+  return reads(one(role,'.role-status.is-ok'),'available') &&
+    reads(one(trigger,'.model-picker-copy small'),'zai/glm-4.7') &&
+    reads(one(trigger,'.model-picker-status.is-ok'),'available') && hit(trigger)
+})()`
+export const zaiPickerProbe = `(() => { ${visible}
+  const role=one(document,'[data-role="default"]'), panel=one(role,'#model-picker-default')
+  const list=one(panel,'[role="listbox"]')
+  if(!list || one(panel,'.model-picker-search input')?.value!=='' ||
+    one(panel,'.model-picker-input-filter input')?.checked!==false) return false
+  const rows=[...list.querySelectorAll(':scope > [role="option"]')]
+  const ids=rows.map(row=>one(row,'small')?.textContent)
+  const z=ids.indexOf('zai/glm-4.7'), a=ids.indexOf('example-route/backup')
+  // Same unfiltered list: availability sorts first, then provider/name. With
+  // both unavailable the alphabetically earlier auth-error control sorts first.
+  if(ids.length!==3 || new Set(ids).size!==3 || !ids.includes('paused-route/paused') || z<0 || a<=z ||
+    rows[z].getAttribute('aria-selected')!=='true' || rows[a].getAttribute('aria-selected')!=='false') return false
+  return reads(one(rows[z],'small'),'zai/glm-4.7') && reads(one(rows[z],'.model-picker-option-status.is-ok'),'available') &&
+    reads(one(rows[a],'small'),'example-route/backup') && reads(one(rows[a],'.model-picker-option-status.is-auth-error'),'authentication error') && ids[z]
+})()`
+
+const zaiAccount = `
+  const groups=[...document.querySelectorAll('.provider-account-group')].filter(g=>
+    one(g,'.provider-account-group-header strong')?.textContent==='zai')
+  const g=groups.length===1 && groups[0], card=g && one(g,'.provider-account')
+`
+export const zaiCardProbe = `(() => { ${visible} ${zaiAccount}
+  if(!card?.open || !card.classList.contains('is-limited') ||
+    !reads(one(g,'.provider-account-group-header span'),'1/1 active · 1/1 reporting · 1/1 available per OMP data') ||
+    !reads(one(card,'summary .credential-status.is-limited'),'chat estimate') ||
+    !reads(one(card,'.provider-account-health .is-eligible'),'usage limits allow chat requests') ||
+    !reads(one(card,'.provider-account-route.is-ready'),'ZAI · chat: available')) return false
+  const limits=[...card.querySelectorAll('.provider-account-limit')]
+  const expected=[
+    ['ZAI Zread Quota · Monthly',100,'exhausted'],
+    ['ZAI 5 Hours Token Quota · 5 Hours',51,'ok'],
+    ['ZAI Weekly Token Quota · Weekly',38,'ok']
+  ]
+  if(limits.length!==3) return false
+  const values=[]
+  for(const [label,pct,status] of expected) {
+    const matches=limits.filter(r=>one(r,':scope > div > span')?.textContent===label)
+    if(matches.length!==1) return false
+    const row=matches[0], meter=one(row,'[role="meter"]')
+    if(!reads(one(row,':scope > div > span'),label) || !reads(one(row,'strong'),pct+'% · '+(100-pct)+'% remaining') ||
+      !hit(meter) || !meter.classList.contains('is-'+status) || meter.getAttribute('aria-valuenow')!==String(pct)) return false
+    values.push(Number(meter.getAttribute('aria-valuenow')))
+  }
+  return values
+})()`
+
+export async function captureZaiAccount({wait,capture,evaluate}) {
+  const usage=await wait('zai-account',zaiCardProbe)
+  await capture('zai-account')
+  if(JSON.stringify(await evaluate(zaiCardProbe))!==JSON.stringify(usage)) throw Error('zai-account')
+  return usage
+}
 
 export async function exerciseProviderSettings({root,settings,click,wait,until,record,capture,evaluate,stop,restart}) {
   const check=(v,code)=>{if(!v)throw Error(code)}
@@ -97,6 +187,16 @@ export async function exerciseProviderSettings({root,settings,click,wait,until,r
   await click('.topbar-settings')
   await viewPolicy()
   record('model-policy')
+  // Center before native clicks (especially WebKitGTK) and require that the
+  // intended target, not a similarly named offscreen element, is exposed.
+  const role='[data-role="default"]'
+  await evaluate(`document.querySelector('[data-role="default"] .model-picker-trigger').scrollIntoView({block:'center',behavior:'instant'})`)
+  await wait('zai-chat-order',zaiRoleProbe)
+  await click(role+' .model-picker-trigger')
+  await wait('zai-chat-order',`!!document.querySelector('#model-picker-default [role="listbox"]')`)
+  await evaluate(`document.querySelector('#model-picker-default [role="listbox"]').scrollIntoView({block:'center',behavior:'instant'})`)
+  const zaiSelector=await wait('zai-chat-order',zaiPickerProbe)
+  record('zai-chat-order')
   await click('#settings-tab-providers')
   await wait('provider-labels',providerLabelsProbe)
   // Put the auth-error row, and its actual catalog count, in the app-only capture.
@@ -113,6 +213,19 @@ export async function exerciseProviderSettings({root,settings,click,wait,until,r
   })()`)
   await capture('provider-settings')
   record('provider-labels')
+  const summary='details.provider-account.is-limited > summary'
+  await wait('zai-account',`(() => { ${visible} ${zaiAccount}
+    if(!card || card.open || !card.classList.contains('is-limited') || one(document,'details.provider-account.is-limited')!==card) return false
+    const e=one(card,'summary'); if(!e) return false
+    e.scrollIntoView({block:'center',behavior:'instant'}); return hit(e)
+  })()`)
+  await click(summary)
+  await wait('zai-account',`(() => { ${visible} ${zaiAccount}
+    if(!card?.open) return false
+    g.scrollIntoView({block:'center',behavior:'instant'}); return true
+  })()`)
+  const zaiMeterUsage=await captureZaiAccount({wait,capture,evaluate})
+  record('zai-account')
   await click('#settings-tab-general')
   await wait('initial-option',`document.querySelector('#completed-answers-expand-fill')?.checked === false &&
     document.querySelector('.workspace-settings-footer .settings-actions .primary')?.disabled === true &&
@@ -142,5 +255,6 @@ export async function exerciseProviderSettings({root,settings,click,wait,until,r
   check(immutable(root) && diskSetting()===true && allowedAudit(audit?.toString('utf8')),'metadata-checked')
   record('metadata-checked')
   return { language:'en', orderedRoleReadOnly:true, explicitEmpty:true, authErrorModels:1, disabledModels:1,
-    missingModels:0, saveClicks:1, restarted:true, settingPersisted:true, immutablePolicyFiles:true, metadataOnly:true }
+    missingModels:0, saveClicks:1, restarted:true, settingPersisted:true, immutablePolicyFiles:true, metadataOnly:true,
+    zaiSelector, zaiBeforeAuthError:true, zaiLimitedWithChatEstimate:true, zaiMeterUsage }
 }
