@@ -432,8 +432,13 @@ export function ProjectDialogueSearchDialog({
                   .replace("{scanned}", String(coverage.scanned))
                   .replace("{partial}", String(coverage.partial))
                   .replace("{skipped}", String(coverage.skipped))}
+                {coverage.hits === 0 &&
+                  coverage.scanned === 0 &&
+                  ` ${t(language, "projectDialogueNoneSearched")}`}
               </p>
-              {coverage.hits === 0 && <p>{t(language, "projectDialogueNoResults")}</p>}
+              {coverage.hits === 0 && coverage.scanned > 0 && (
+                <p>{t(language, "projectDialogueNoResults")}</p>
+              )}
               {hits.length < coverage.hits && (
                 <p role="status">{t(language, "projectDialogueChanged")}</p>
               )}

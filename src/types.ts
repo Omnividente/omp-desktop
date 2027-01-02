@@ -211,7 +211,12 @@ export interface TranscriptEntry {
   category: "dialogue" | "service" | "compaction"
   contextTokensBefore?: number
   contextTokensAfter?: number
-  compactionMethod?: "remote" | "snapcompact" | "handoff" | "shake" | "soft"
+  compactionMethod?:
+    "remote" | "snapcompact" | "handoff" | "shake" | "soft" | "spotlight" | "smolscan"
+  idleCompaction?: {
+    trigger: "cold-resume" | "idle-timer" | "model-switch"
+    fallbackFrom?: TranscriptEntry["compactionMethod"]
+  }
   kind?: string
   model?: string
   answerOutcome?: "interrupted" | "error" | "limit"

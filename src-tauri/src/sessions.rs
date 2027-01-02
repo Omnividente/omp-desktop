@@ -1,3 +1,6 @@
+#[path = "legacy_idle.rs"]
+mod legacy_idle;
+
 use crate::{
     diagnostics,
     models::{
@@ -3097,6 +3100,23 @@ fn assemble_session_transcript(
         }
     }
 
+    let mut matched_entry_index = prefix_match.or(tail_match);
+    if entry_filter == TranscriptEntryFilter::All
+        && !regions.truncated
+        && regions.whole_file_stamp_stable
+        && malformed_records == 0
+        && !incomplete_last_record
+    {
+        if let Some(reader) = &bookmark_reader {
+            legacy_idle::fold(
+                &regions.prefix,
+                &mut entries,
+                &mut matched_entry_index,
+                &reader.source_ids,
+            );
+        }
+    }
+
     let omp_labels = bookmark_reader
         .filter(|_| {
             entry_filter == TranscriptEntryFilter::All
@@ -3127,7 +3147,7 @@ fn assemble_session_transcript(
         incomplete_last_record,
         recorded_exit,
         saved_schedule,
-        matched_entry_index: prefix_match.or(tail_match),
+        matched_entry_index,
     }
 }
 
@@ -4048,6 +4068,7 @@ fn transcript_entry_with_timing(
                     has_audio: false,
                     context_tokens_before: None,
                     context_tokens_after: None,
+                    idle_compaction: None,
                     compaction_method: None,
                     model: None,
                     recorded_model_event: None,
@@ -4097,6 +4118,7 @@ fn transcript_entry_with_timing(
                 kind: Some(event_type.to_owned()),
                 context_tokens_before: None,
                 context_tokens_after: None,
+                idle_compaction: None,
                 compaction_method: None,
                 answer_timing: include_timing
                     .then(|| recorded_answer_timing(value))
@@ -4129,6 +4151,7 @@ fn transcript_entry_with_timing(
                 kind: Some(event_type.to_owned()),
                 context_tokens_before: None,
                 context_tokens_after: None,
+                idle_compaction: None,
                 compaction_method: None,
                 recorded_model_event: recorded_model_event(value, event_type),
                 model: Some(model),
@@ -4162,6 +4185,7 @@ fn transcript_entry_with_timing(
                 answer_timing: None,
                 context_tokens_before: count("tokensBefore"),
                 context_tokens_after: count("tokensAfter"),
+                idle_compaction: None,
                 compaction_method: match value.get("method").and_then(Value::as_str) {
                     Some("remote") => Some(TranscriptCompactionMethod::Remote),
                     Some("snapcompact") => Some(TranscriptCompactionMethod::Snapcompact),
@@ -4191,6 +4215,7 @@ fn transcript_entry_with_timing(
                 kind: Some(event_type.to_owned()),
                 context_tokens_before: None,
                 context_tokens_after: None,
+                idle_compaction: None,
                 compaction_method: None,
                 recorded_model_event: recorded_model_event(value, event_type),
                 model: None,
@@ -4242,6 +4267,7 @@ fn transcript_entry_with_timing(
                 kind: Some(custom_type.to_owned()),
                 context_tokens_before: None,
                 context_tokens_after: None,
+                idle_compaction: None,
                 compaction_method: None,
                 recorded_model_event: None,
                 model: None,
@@ -4307,6 +4333,7 @@ fn transcript_shake_marker(
         answer_timing: None,
         context_tokens_before: (before > 0).then_some(before),
         context_tokens_after: after.filter(|n| *n > 0),
+        idle_compaction: None,
         compaction_method: match method.as_str() {
             Some("remote") => Some(TranscriptCompactionMethod::Remote),
             Some("snapcompact") => Some(TranscriptCompactionMethod::Snapcompact),
@@ -14464,3 +14491,7 @@ mod tab_title_tests;
 #[cfg(test)]
 #[path = "empty_pin_tests.rs"]
 mod empty_pin_tests;
+
+#[cfg(test)]
+#[path = "legacy_idle_tests.rs"]
+mod legacy_idle_tests;

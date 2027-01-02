@@ -512,6 +512,7 @@ it("jumps to the last loaded compaction without searching or copying its metadat
       contextTokensBefore: 510123,
       contextTokensAfter: 11000,
       compactionMethod: "soft",
+      idleCompaction: { trigger: "cold-resume", fallbackFrom: "shake" },
     },
     ...transcript.entries.slice(145),
   ]
@@ -523,9 +524,11 @@ it("jumps to the last loaded compaction without searching or copying its metadat
   expect(readingRow().textContent).toContain("Context compacted")
   expect(readingRow().textContent).toContain("510,123")
   expect(readingRow().textContent).toContain("Method: Text summary (soft)")
+  expect(readingRow().textContent).toContain("On cold resume")
+  expect(readingRow().textContent).toContain("Fallback from: Local trimming (shake)")
   expect(readingRow().textContent).toContain("Estimated tokens after: 11,000")
   expect(readingRow().querySelector("button")).toBeNull()
-  for (const metadata of ["510,123", "Text summary"]) {
+  for (const metadata of ["510,123", "Text summary", "cold resume", "Local trimming"]) {
     await searchFor(metadata)
     expect(currentOccurrence()).toBeNull()
   }

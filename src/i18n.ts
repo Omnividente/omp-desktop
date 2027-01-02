@@ -467,6 +467,7 @@ export const UI_TEXT = {
     projectDialogueNoSessions: "Нет сессий с сообщениями.",
     projectDialogueNoSessionsByDate: "Нет сессий с сообщениями, обновлённых к этой дате.",
     projectDialogueNoResults: "В проверенной части истории ничего не найдено.",
+    projectDialogueNoneSearched: "В этой группе не удалось проверить ни одной сессии.",
     projectDialogueScope:
       "Локальный поиск по сообщениям пользователя и ответам: до {count} сессий за раз, начиная с недавних. У длинных файлов проверяются начало и конец. Введите от 2 до 100 символов.",
     projectDialogueChanged:
@@ -1094,6 +1095,10 @@ export const UI_TEXT = {
     transcriptCompactionShake: "Локальное сокращение (shake)",
     transcriptCompactionSoft: "Текстовое резюме (soft)",
     transcriptCompactionUnknown: "Неизвестен",
+    transcriptIdleColdResume: "При возобновлении после простоя",
+    transcriptIdleTimer: "Во время простоя",
+    transcriptIdleModelSwitch: "При смене модели",
+    transcriptIdleFallbackFrom: "Исходный метод:",
     transcriptUserOutlineLimited:
       "В списке первые 100 сообщений пользователя. Остальные доступны в переписке и поиске.",
     transcriptEmptyUserMessage: "Без текста",
@@ -2233,6 +2238,7 @@ export const UI_TEXT = {
     projectDialogueNoSessionsByDate:
       "No sessions with messages were updated on or before that date.",
     projectDialogueNoResults: "No matches in the part of history searched.",
+    projectDialogueNoneSearched: "No sessions in this batch could be searched.",
     projectDialogueScope:
       "Search user and assistant messages locally in up to {count} sessions at a time, newest first. For long histories only the beginning and end are searched. Enter 2 to 100 characters.",
     projectDialogueChanged:
@@ -2855,6 +2861,10 @@ export const UI_TEXT = {
     transcriptCompactionShake: "Local trimming (shake)",
     transcriptCompactionSoft: "Text summary (soft)",
     transcriptCompactionUnknown: "Unknown",
+    transcriptIdleColdResume: "On cold resume",
+    transcriptIdleTimer: "While idle",
+    transcriptIdleModelSwitch: "On model switch",
+    transcriptIdleFallbackFrom: "Fallback from:",
     transcriptUserOutlineLimited:
       "The list shows the first 100 user messages. The rest remain available in the transcript and search.",
     transcriptEmptyUserMessage: "No text",
@@ -3998,6 +4008,7 @@ export const UI_TEXT = {
     projectDialogueNoSessions: "没有包含消息的会话。",
     projectDialogueNoSessionsByDate: "在该日期当天或之前没有更新过包含消息的会话。",
     projectDialogueNoResults: "在已搜索的历史记录中没有找到匹配项。",
+    projectDialogueNoneSearched: "未能搜索本批次中的任何会话。",
     projectDialogueScope:
       "仅在本地搜索用户和助手的消息，每次最多搜索 {count} 个会话，从最近的开始。较长的记录只搜索开头和结尾。输入 2 到 100 个字符。",
     projectDialogueChanged: "搜索后会话已更改。请关闭此窗口并重新搜索。",
@@ -4569,6 +4580,10 @@ export const UI_TEXT = {
     transcriptCompactionShake: "本地精简（shake）",
     transcriptCompactionSoft: "文本摘要（soft）",
     transcriptCompactionUnknown: "未知",
+    transcriptIdleColdResume: "冷恢复时",
+    transcriptIdleTimer: "空闲时",
+    transcriptIdleModelSwitch: "切换模型时",
+    transcriptIdleFallbackFrom: "原定方法：",
     transcriptUserOutlineLimited: "列表显示前 100 条用户消息。其余消息仍可在会话记录和搜索中查看。",
     transcriptEmptyUserMessage: "无文本",
     transcriptSelectOmpLabel: "OMP /tree 标签",
