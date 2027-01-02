@@ -272,6 +272,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-evidence/result.json
             ${{ runner.temp }}/native-evidence/provider-settings.png
+            ${{ runner.temp }}/native-evidence/zai-account.png
           retention-days: 14
           if-no-files-found: error
       - name: Retain only the copy receipt and its pre-confirmation dialog

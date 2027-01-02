@@ -54,7 +54,8 @@ const observed = {
     ordinarySelectionPreserved: true, gracefulReceiverExits: 2 },
   ProviderSettings: { language: 'en', orderedRoleReadOnly: true, explicitEmpty: true, authErrorModels: 1,
     disabledModels: 1, missingModels: 0, saveClicks: 1, restarted: true, settingPersisted: true,
-    immutablePolicyFiles: true, metadataOnly: true },
+    immutablePolicyFiles: true, metadataOnly: true, zaiSelector: 'zai/glm-4.7', zaiBeforeAuthError: true,
+    zaiLimitedWithChatEstimate: true, zaiMeterUsage: [100, 51, 38] },
   SessionCopy: { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1, help: sampleHelp },
@@ -75,7 +76,7 @@ const observed = {
   Navigation: { independentPtys: 2, focusAndRouting: true, pickerShortcut: true },
   Terminal: { response: 'Ответ alpha 世界', exit: 'success' },
 }
-const images = { PlainNewSettings: ['plain-new-compact.png'], ShakeHistory: ['shake-history.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
+const images = { PlainNewSettings: ['plain-new-compact.png'], ShakeHistory: ['shake-history.png'], ContinuedResponse: ['continued-response.png'], TerminalMonitorSwap: [compactName + '.png'], ProviderSettings: ['provider-settings.png', 'zai-account.png'], SessionCopy: ['session-copy-warning.png'], Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
   Navigation: ['navigation-focus.png'], Terminal: ['terminal-unicode-exit.png'] }
 
@@ -108,7 +109,7 @@ function fixture(t, requested = 'Markdown', platform = 'Linux') {
     if (name === 'TerminalMonitorSwap') steps.push(...['swap-calibrated','swap-layout','swap-retargeted','swap-enter','swap-space','swap-pointer','swap-normal','swap-closed'].map(step => ({ step })))
     if (requested === 'Settings') steps.push({ step: 'extension-jump-verified' })
     if (requested === 'Markdown' && name === 'Markdown') steps.push({ step: 'markdown-focus-verified' })
-    if (name === 'ProviderSettings') steps.push(...['model-policy','provider-labels','saved-on-disk','policy-reopened','metadata-checked'].map(step => ({ step })))
+    if (name === 'ProviderSettings') steps.push(...['model-policy','zai-chat-order','provider-labels','zai-account','saved-on-disk','policy-reopened','metadata-checked'].map(step => ({ step })))
     if (name === 'SessionCopy') steps.push(...copySteps.map(step => ({ step })))
     if (name === 'Settings' || name === 'SettingsFonts') steps.push({ step: 'saved-on-disk' })
     const captures = name === 'Interface' && requested === 'all'
@@ -379,6 +380,50 @@ test('explicit Settings requires the exact keyboard handoff, unchanged settings 
   assert.deepEqual(finish('failure').final.scenarios.Settings, { status: 'failed' })
 })
 
+test('ProviderSettings seeds a bounded, fresh, separate Zread and token report and an explicit chat catalog row', async t => {
+  const { seedProviderSettings } = await import('./provider-settings.mjs')
+  const root=mkdtempSync(join(tmpdir(),'provider-seed-'))
+  t.after(()=>rmSync(root,{force:true,recursive:true}))
+  mkdirSync(join(root,'agent'))
+  await seedProviderSettings(root)
+  const json=name=>{ const data=readFileSync(join(root,name)); assert.ok(data.length<=8192); return JSON.parse(data) }
+  const {generatedAt,reports,accountsWithoutUsage,disabledCredentials}=json('usage.json')
+  assert.deepEqual(accountsWithoutUsage,[])
+  assert.deepEqual(disabledCredentials,[{provider:'example-route',id:1},{provider:'paused-route',id:2}])
+  assert.equal(reports.length,1)
+  const [r]=reports
+  assert.ok(Number.isSafeInteger(generatedAt) && generatedAt<=Date.now() && Date.now()-generatedAt<600000)
+  assert.equal(r.provider,'zai'); assert.equal(r.fetchedAt,generatedAt); assert.deepEqual(r.metadata,{credentialId:41})
+  assert.deepEqual(r.limits.map(l=>[l.id,l.scope,l.window.id,l.window.durationMs,l.window.resetsAt-r.fetchedAt,
+    l.amount.unit,l.amount.usedFraction,l.status]),[
+    ['zai:features:zread:1mo',{provider:'zai',windowId:'1mo',shared:false,tier:'zread'},'1mo',2592000000,2592000000,'requests',1,'exhausted'],
+    ['zai:tokens:5h',{provider:'zai',windowId:'5h',shared:true},'5h',18000000,18000000,'tokens',0.51,'ok'],
+    ['zai:tokens:1w',{provider:'zai',windowId:'1w',shared:true},'1w',604800000,604800000,'tokens',0.38,'ok']
+  ])
+  const config=json('agent/config.yml'), roles=json('roles.json'), models=json('models.json').models
+  assert.equal(config.retry.usageAwareFallback,false)
+  assert.deepEqual(roles['retry.usageAwareFallback'],{type:'boolean',value:false})
+  assert.deepEqual(config.modelRoles,roles.modelRoles.value)
+  assert.equal(config.modelRoles.default,'zai/glm-4.7')
+  assert.deepEqual(models.filter(m=>m.selector===config.modelRoles.default).map(m=>m.kind),['chat'])
+  await assert.rejects(seedProviderSettings(root),{code:'EEXIST'})
+})
+
+test('ProviderSettings rechecks the exact ZAI quota observation after the capture, with no retry', async () => {
+  const { captureZaiAccount, zaiCardProbe } = await import('./provider-settings.mjs')
+  for (const after of [[100,51,38], false, [100,38,51], undefined]) {
+    const trace=[]
+    const args={
+      wait:async (code,expression)=>{assert.equal(code,'zai-account');assert.equal(expression,zaiCardProbe);trace.push('before');return [100,51,38]},
+      capture:async name=>{assert.equal(name,'zai-account');trace.push('capture')},
+      evaluate:async expression=>{assert.equal(expression,zaiCardProbe);trace.push('after');return after}
+    }
+    if (JSON.stringify(after)==='[100,51,38]') assert.deepEqual(await captureZaiAccount(args),after)
+    else await assert.rejects(captureZaiAccount(args),/zai-account/)
+    assert.deepEqual(trace,['before','capture','after'])
+  }
+})
+
 test('ProviderSettings rejects unexpected actor or mutation commands and missing evidence', async () => {
   const { allowedAudit } = await import('./provider-settings.mjs')
   const rows = ['version','path','config-json','config-text','usage','agents-empty','models-refresh']
@@ -409,14 +454,21 @@ test('ProviderSettings is bound to the exact ordered route and all measured outc
   for (const requested of Object.keys(plans).filter(key => key !== 'ProviderSettings'))
     assert.throws(() => beginScenario({ requested, scenarios: {} }, 'ProviderSettings'), /scenario-contract/)
   for (const mutate of [proof => delete proof.explicitEmpty, proof => { proof.authErrorModels = 0 },
-    proof => { proof.metadataOnly = false }, proof => { proof.other = true }]) {
+    proof => { proof.metadataOnly = false }, proof => { proof.other = true }, proof => { proof.zaiSelector='glm-4.7' },
+    proof => { proof.zaiBeforeAuthError=false }, proof => { delete proof.zaiLimitedWithChatEstimate },
+    proof => { proof.zaiMeterUsage=[100, 38, 51] }]) {
     const { result, path, finish } = fixture(t, 'ProviderSettings')
     mutate(result.scenarios.ProviderSettings); save(path, result)
     assert.deepEqual(finish().final.scenarios.ProviderSettings, { status: 'failed' })
   }
+  for (const step of ['metadata-checked', 'zai-chat-order', 'zai-account']) {
+    const short = fixture(t, 'ProviderSettings')
+    save(short.log, short.steps.filter(row => row.step !== step))
+    assert.deepEqual(short.finish().final.scenarios.ProviderSettings, { status: 'failed' })
+  }
   const short = fixture(t, 'ProviderSettings')
-  save(short.log, short.steps.filter(row => row.step !== 'metadata-checked'))
-  assert.deepEqual(short.finish().final.scenarios.ProviderSettings, { status: 'failed' })
+  rmSync(join(short.evidence, 'zai-account.png'))
+  assert.equal(short.finish().final.status, 'failed')
 })
 
 test('SettingsFonts is opt-in; its exact typed receipt and ordered disk proof are required', t => {

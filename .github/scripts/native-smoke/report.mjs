@@ -133,7 +133,7 @@ export function completeScenarios({ requested, scenarios }, steps) {
   if (requested === 'ProviderSettings') {
     const route = steps.map(row => row?.step)
     if (route.at(-1) === 'complete') route.pop()
-    return isDeepStrictEqual(route, ['fixture','launch','ProviderSettings','model-policy','provider-labels',
+    return isDeepStrictEqual(route, ['fixture','launch','ProviderSettings','model-policy','zai-chat-order','provider-labels','zai-account',
       'saved-on-disk','policy-reopened','metadata-checked','ProviderSettings-passed']) &&
       isDeepStrictEqual(Object.keys(scenarios), ['ProviderSettings']) && scenarios.ProviderSettings?.status === 'passed'
   }
@@ -193,7 +193,7 @@ const codes = new Set(`before-smoke smoke-interrupted smoke-timeout result-inval
   ambiguous-page webview-target cdp-timeout cdp-command webview-evaluation webview-version click-target unsupported-key
   webkit-listener wry-session desktop-child webkit-library gtk-ready gtk-window gtk-element gtk-foreground shutdown
   desktop-shutdown localized-layout geometry copy-help copy-select copy-disk copy-actor copy-status
-  model-policy provider-labels policy-reopened metadata-checked
+  model-policy zai-chat-order provider-labels zai-account policy-reopened metadata-checked
   shake-reader shake-dialogue shake-dividers shake-search shake-jump shake-source
   continued-reader continued-control continued-partial continued-final continued-source
   copy-warning copy-before-confirm copy-persisted copy-no-actor copy-control`.split(/\s+/))
@@ -236,7 +236,8 @@ const observations = {
     ordinarySelectionPreserved: true, gracefulReceiverExits: 2 },
   ProviderSettings: { language: 'en', orderedRoleReadOnly: true, explicitEmpty: true, authErrorModels: 1,
     disabledModels: 1, missingModels: 0, saveClicks: 1, restarted: true, settingPersisted: true,
-    immutablePolicyFiles: true, metadataOnly: true },
+    immutablePolicyFiles: true, metadataOnly: true, zaiSelector: 'zai/glm-4.7', zaiBeforeAuthError: true,
+    zaiLimitedWithChatEstimate: true, zaiMeterUsage: [100, 51, 38] },
   SessionCopy: { language: 'en', confirmClicks: 1, newCopies: 1, sourceIntact: true, artifactCopied: true,
     mediaReferenceRetained: true, sharedBlobIntact: true, workingDirectoryUnchanged: true,
     interactiveReceiverEntriesDuringCopy: 0, separateControlEntries: 1 },
@@ -311,7 +312,7 @@ const captures = {
   ShakeHistory: ['shake-history.png'],
   ContinuedResponse: ['continued-response.png'],
   TerminalMonitorSwap: ['monitor-swap-compact.png'],
-  ProviderSettings: ['provider-settings.png'],
+  ProviderSettings: ['provider-settings.png', 'zai-account.png'],
   SessionCopy: ['session-copy-warning.png'],
   Interface: ['interface-1040.png', 'interface-1400.png'], Sessions: ['sessions-filtered.png', 'sessions-opened.png'],
   Markdown: ['markdown.png'], Resume: [], Settings: ['settings-restarted.png'], SettingsFonts: ['settings-restarted.png'],
