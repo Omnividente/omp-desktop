@@ -1311,6 +1311,45 @@ describe("running-session catalog identity", () => {
         expect(props.onSwitch).not.toHaveBeenCalled()
       },
     )
+    it.each([
+      ["en", "OMP is preparing a question or waiting for your response or confirmation."],
+      ["ru", "OMP готовит вопрос или ждёт вашего ответа либо подтверждения."],
+      ["zh", "OMP 正在准备提问，或等待您的回答或确认。"],
+    ] as const)(
+      "shows neutral waiting help without preselection for a bridge-reported question (%s)",
+      async (lang, message) => {
+        props.lang = lang
+        expect(current.toolApprovalPendingScope).toBeUndefined()
+        const read = vi.mocked(effortApi.getSessionEffortState)
+        read.mockResolvedValue({
+          ...snap,
+          canSet: false,
+          canSetModel: false,
+          effortBlock: "approval",
+          modelBlock: "approval",
+        })
+        await draw()
+        expect(select().disabled).toBe(true)
+        expect(thinking().disabled).toBe(true)
+        expect(select().title).toContain(message)
+        expect(thinking().title).toBe(message)
+        expect(hint()).toBe(message)
+        expect(queueLabel()).toBe(message)
+        expect(select().title).not.toContain(t(lang, "liveModelStillUnavailable"))
+        expect(thinking().title).not.toContain(t(lang, "liveEffortStillUnavailable"))
+        expect(cancelButton()).toBeUndefined()
+        await act(async () => choose(initial.selector))
+        await act(async () => choose("low", thinking()))
+        expect(cancelButton()).toBeUndefined()
+        read.mockResolvedValue({ ...snap, selectionRevision: 2 })
+        await tick(2500)
+        expect(select().disabled).toBe(false)
+        expect(thinking().disabled).toBe(false)
+        expect(effortApi.setSessionModel).not.toHaveBeenCalled()
+        expect(effortApi.setSessionEffort).not.toHaveBeenCalled()
+        expect(props.onSwitch).not.toHaveBeenCalled()
+      },
+    )
     it("keeps reading a busy session and respects independent model permission", async () => {
       vi.mocked(effortApi.getSessionEffortState).mockResolvedValue({ ...snap, canSetModel: false })
       await draw()
