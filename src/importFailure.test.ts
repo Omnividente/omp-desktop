@@ -57,6 +57,18 @@ describe("import failure presentation", () => {
     expect(result).not.toContain("в строке 4")
   })
 
+  it.each([
+    ["en", "Create a new copy instead."],
+    ["ru", "Создайте новую копию."],
+    ["zh", "请改为创建新副本。"],
+  ] as const)("localizes the ACP import identity boundary in %s", (language, guidance) => {
+    const raw = "[session_import_thread_identity] Существующая сессия не изменена."
+    const result = importFailureMessage(item(raw), language)
+    expect(result).toContain(guidance)
+    expect(result).toContain("ACP")
+    expect(result.endsWith(`\n${raw}`)).toBe(true)
+  })
+
   it("retains the source fallback for an absent diagnostic", () => {
     expect(importFailureMessage(item(null), "en")).toBe(item(null).sourcePath)
   })

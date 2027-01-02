@@ -46,6 +46,7 @@ const SAVED_ANSWER_PREVIEW_BYTES: usize = 128 * 1024;
 const SAVED_ANSWER_PREVIEW_BATCH: usize = 8;
 const SAVED_ANSWER_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
+const IMPORT_TARGET_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_IMPORT_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_IMPORT_ARTIFACT_ENTRIES: usize = 10_000;
 const MAX_IMPORT_ARTIFACT_DEPTH: usize = 16;
@@ -1509,7 +1510,7 @@ fn import_size_error() -> String {
     )
 }
 
-fn read_bounded_import_source(source: &Path) -> Result<Vec<u8>, String> {
+fn open_regular_import_file(source: &Path) -> Result<(fs::File, fs::Metadata), String> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1536,6 +1537,11 @@ fn read_bounded_import_source(source: &Path) -> Result<Vec<u8>, String> {
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err("Импортировать можно только обычный JSONL-файл, не ссылку".to_owned());
     }
+    Ok((file, metadata))
+}
+
+fn read_bounded_import_source(source: &Path) -> Result<Vec<u8>, String> {
+    let (file, metadata) = open_regular_import_file(source)?;
     if metadata.len() > MAX_IMPORT_BYTES {
         return Err(import_size_error());
     }
@@ -4585,10 +4591,16 @@ fn existing_import_matches_source(
     source_kind: &str,
     source_id: &str,
 ) -> Result<bool, String> {
-    let file = fs::File::open(path)
-        .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?;
+    let file = if source_kind == "omp" {
+        // The target may have changed since path selection. Do not follow a
+        // replacement symlink or block opening a FIFO before the import lease.
+        open_regular_import_file(path)?.0
+    } else {
+        fs::File::open(path)
+            .map_err(|error| format!("Не удалось открыть {}: {error}", path.display()))?
+    };
     let mut prefix = Vec::new();
-    file.take(64 * 1024)
+    file.take(IMPORT_TARGET_HEADER_BYTES)
         .read_to_end(&mut prefix)
         .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
     for line in prefix.split(|byte| *byte == b'\n').take(16) {
@@ -4870,15 +4882,126 @@ fn remove_import_artifacts(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("Не удалось удалить артефакты {}: {error}", path.display()))
 }
 
+// ACP thread membership belongs to the existing session, not to an imported copy.
+// A prior import might have copied that identity, but its provenance cannot be
+// inferred from the current source (or from matching thread IDs).
+enum OmpImportTarget<'a> {
+    New,
+    Update {
+        id: &'a str,
+        cwd: &'a str,
+        source_id: &'a str,
+    },
+}
+
+fn omp_import_identity_error() -> String {
+    "[session_import_thread_identity] Нельзя безопасно перезаписать сессию OMP: принадлежность потоку ACP есть или идентичность назначения не подтверждена. Создайте новую копию."
+        .to_owned()
+}
+
+#[derive(serde::Deserialize)]
+struct OmpImportRecordKind {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(serde::Deserialize)]
+struct OmpImportSourceIdentity {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OmpImportExistingHeader {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+    cwd: String,
+    import_source: OmpImportSourceIdentity,
+    // Presence matters, even when the value is null, malformed or the same
+    // as the source thread. A typed struct also rejects duplicate identity keys.
+    #[serde(default, deserialize_with = "present_import_thread_id")]
+    thread_id: bool,
+}
+
+fn present_import_thread_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    <serde::de::IgnoredAny as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(true)
+}
+
+// Called after the existing destination lease has been acquired, if any.
+// Parse only a complete canonical header from a bounded file prefix.
+fn verify_omp_import_target(
+    destination: &Path,
+    target: &OmpImportTarget<'_>,
+    lease: Option<&SessionLease>,
+) -> Result<(), String> {
+    let (id, cwd, source_id) = match target {
+        OmpImportTarget::New => {
+            // This is a prepublication check, not an exclusive create against
+            // arbitrary external writers racing a new destination's publication.
+            if lease.is_some() || checked_import_entry(destination, false)? {
+                return Err(omp_import_identity_error());
+            }
+            return Ok(());
+        }
+        OmpImportTarget::Update { id, cwd, source_id }
+            if lease.is_some_and(|lease| lease.owns_path(destination)) =>
+        {
+            (id, cwd, source_id)
+        }
+        OmpImportTarget::Update { .. } => return Err(omp_import_identity_error()),
+    };
+    let (file, _) =
+        open_regular_import_file(destination).map_err(|_| omp_import_identity_error())?;
+    let (prefix, _) = read_import_bytes(file, IMPORT_TARGET_HEADER_BYTES)
+        .map_err(|_| omp_import_identity_error())?;
+    let mut rows = prefix.split_inclusive(|byte| *byte == b'\n');
+    let first = rows
+        .next()
+        .filter(|row| row.ends_with(b"\n"))
+        .ok_or_else(omp_import_identity_error)?;
+    let first_kind: OmpImportRecordKind =
+        serde_json::from_slice(first).map_err(|_| omp_import_identity_error())?;
+    // OMP's canonical header position is the first record or the one
+    // immediately following its title slot. Do not recover a later header.
+    let header_row = match first_kind.kind.as_str() {
+        "session" => first,
+        "title" => rows
+            .next()
+            .filter(|row| row.ends_with(b"\n"))
+            .ok_or_else(omp_import_identity_error)?,
+        _ => return Err(omp_import_identity_error()),
+    };
+    let header: OmpImportExistingHeader =
+        serde_json::from_slice(header_row).map_err(|_| omp_import_identity_error())?;
+    if header.kind != "session"
+        || header.id != *id
+        || header.cwd != *cwd
+        || header.import_source.kind != "omp"
+        || header.import_source.id != *source_id
+        || header.thread_id
+    {
+        return Err(omp_import_identity_error());
+    }
+    Ok(())
+}
+
 fn commit_import(
     destination: &Path,
     body: &[u8],
     staged_artifacts: Option<PathBuf>,
+    omp_target: Option<OmpImportTarget<'_>>,
 ) -> Result<(), String> {
     commit_import_with(
         destination,
         body,
         staged_artifacts,
+        omp_target,
         atomic_write_file,
         |source, target| {
             fs::rename(source, target).map_err(|error| {
@@ -4896,6 +5019,7 @@ fn commit_import_with<W, R>(
     destination: &Path,
     body: &[u8],
     staged_artifacts: Option<PathBuf>,
+    omp_target: Option<OmpImportTarget<'_>>,
     mut write_session: W,
     mut rename: R,
 ) -> Result<(), String>
@@ -4905,7 +5029,7 @@ where
 {
     // Keep ownership through JSONL/artifact publication AND inline rollback/cleanup.
     // The sidecar survives atomic inode replacement, unlike a lock on the JSONL itself.
-    let _lease = match acquire_import_lease(destination) {
+    let lease = match acquire_import_lease(destination) {
         Ok(lease) => lease,
         Err(error) => {
             if let Some(staging) = staged_artifacts.as_deref() {
@@ -4914,6 +5038,19 @@ where
             return Err(error);
         }
     };
+    // Verify the exact existing OMP destination while its lease is held, before
+    // publishing a JSONL or moving any existing artifacts. Never adopt a source thread.
+    if let Some(target) = omp_target {
+        if let Err(error) = verify_omp_import_target(destination, &target, lease.as_ref()) {
+            let cleanup = staged_artifacts
+                .as_deref()
+                .and_then(|staging| remove_import_artifacts(staging).err());
+            return Err(import_transaction_error(
+                error,
+                cleanup.into_iter().collect(),
+            ));
+        }
+    }
     // A JSONL-only update must not erase artifacts that are absent from the selected source.
     let Some(staging) = staged_artifacts else {
         return write_session(destination, body);
@@ -5484,6 +5621,11 @@ fn import_omp_session(
     let source_cwd = header.get("cwd").and_then(Value::as_str).map(str::to_owned);
     header["id"] = Value::String(destination.session_id.clone());
     header["cwd"] = Value::String(target_cwd.to_owned());
+    // An independent import must not join the source ACP client thread.
+    header
+        .as_object_mut()
+        .ok_or_else(|| "Некорректный session header".to_owned())?
+        .remove("threadId");
     header["importSource"] = serde_json::json!({
         "type": "omp",
         "id": source_id.clone(),
@@ -5551,8 +5693,22 @@ fn import_omp_session(
     body.push_str(&serde_json::to_string(&marker).unwrap_or_default());
     body.push('\n');
 
+    let target = if destination.status == ImportItemStatus::Updated {
+        OmpImportTarget::Update {
+            id: &destination.session_id,
+            cwd: target_cwd,
+            source_id: &source_id,
+        }
+    } else {
+        OmpImportTarget::New
+    };
     let staged_artifacts = stage_import_artifacts(source, &destination.path)?;
-    commit_import(&destination.path, body.as_bytes(), staged_artifacts)?;
+    commit_import(
+        &destination.path,
+        body.as_bytes(),
+        staged_artifacts,
+        Some(target),
+    )?;
     // Bind the result to the header this writer just committed, not to whatever
     // an independent catalog refresh may later find at the destination.
     let committed_copy = source_cwd
@@ -5764,7 +5920,7 @@ fn import_codex_session(
     body.push_str(&serde_json::to_string(&note).unwrap_or_default());
     body.push('\n');
 
-    commit_import(&destination.path, body.as_bytes(), None)?;
+    commit_import(&destination.path, body.as_bytes(), None, None)?;
     Ok(ImportedSession {
         path: destination.path,
         status: destination.status,
@@ -13109,7 +13265,7 @@ mod tests {
         fs::write(
             &source,
             concat!(
-                r#"{"type":"session","id":"source-one","timestamp":"2026-07-20T11:10:00Z","cwd":"/tmp/source"}"#,
+                r#"{"type":"session","id":"source-one","timestamp":"2026-07-20T11:10:00Z","cwd":"/tmp/source","threadId":"source-acp-thread"}"#,
                 "\n"
             ),
         )
@@ -13128,6 +13284,7 @@ mod tests {
                 serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap();
             assert_eq!(header["id"], committed.id);
             assert_eq!(header["cwd"], committed.cwd);
+            assert!(header.get("threadId").is_none());
             assert_eq!(header["timestamp"], committed.created_at);
             assert_eq!(committed.created_at, "2026-07-20T11:10:00Z");
             assert_ne!(committed.id, "source-one");
@@ -13179,7 +13336,7 @@ mod tests {
         fs::write(
             &source,
             concat!(
-                r#"{"type":"session","id":"source-one","timestamp":"2026-07-20T11:10:00Z","cwd":"/tmp/source"}"#,
+                r#"{"type":"session","id":"source-one","timestamp":"2026-07-20T11:10:00Z","cwd":"/tmp/source","threadId":"changed-source-acp-thread"}"#,
                 "\n",
                 r#"{"type":"message","id":"m1","message":{"role":"user","content":[{"type":"text","text":"updated source"}]}}"#,
                 "\n"
@@ -13200,9 +13357,12 @@ mod tests {
             .destination_path
             .as_deref()
             .expect("updated import should have a destination");
-        assert!(fs::read_to_string(updated_path)
-            .expect("updated import should be readable")
-            .contains("updated source"));
+        let updated_body =
+            fs::read_to_string(updated_path).expect("updated import should be readable");
+        assert!(updated_body.contains("updated source"));
+        let updated_header: serde_json::Value =
+            serde_json::from_str(updated_body.lines().nth(1).unwrap()).unwrap();
+        assert!(updated_header.get("threadId").is_none());
         assert_eq!(
             fs::read_to_string(imported_artifacts.join("kept.log"))
                 .expect("update without source artifacts must preserve destination artifacts"),
@@ -13239,6 +13399,330 @@ mod tests {
         assert_ne!(before.write_nonce, after.write_nonce);
 
         fs::remove_dir_all(root).expect("fixture should be removable");
+    }
+
+    #[test]
+    fn omp_import_update_preserves_existing_acp_thread_identity_and_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let session_root = root.path().join("sessions");
+        let source = root.path().join("source.jsonl");
+        fs::create_dir(&project).unwrap();
+        let source_artifacts = source.with_extension("");
+        fs::create_dir(&source_artifacts).unwrap();
+        fs::write(
+            source_artifacts.join("original.log"),
+            b"original source attachment",
+        )
+        .unwrap();
+        let source_header = serde_json::json!({
+            "type": "session", "id": "source-acp-continuation",
+            "timestamp": "2026-12-30T12:00:00.000Z", "cwd": "/synthetic/source",
+            "threadId": "source-thread"
+        });
+        let source_body = format!("{source_header}\n");
+        fs::write(&source, &source_body).unwrap();
+        let request = ImportSessionRequest {
+            path: source.to_string_lossy().into_owned(),
+            target_cwd: project.to_string_lossy().into_owned(),
+            mode: ImportMode::Update,
+        };
+        // Update without an existing destination is an independent import too.
+        let first = import_session(&request, &session_root).unwrap();
+        assert_eq!(first.status, ImportItemStatus::Imported);
+        let path = Path::new(first.destination_path.as_ref().unwrap());
+        let target_artifacts = path.with_extension("");
+        let original = fs::read_to_string(path).unwrap();
+        let mut rows = original.splitn(3, '\n');
+        let slot = rows.next().unwrap();
+        let header: serde_json::Value = serde_json::from_str(rows.next().unwrap()).unwrap();
+        let rest = rows.next().unwrap();
+        assert!(header.get("threadId").is_none());
+        fs::write(source_artifacts.join("new.log"), b"new source attachment").unwrap();
+
+        // Equality to the source cannot distinguish a previously leaked thread
+        // from a legitimate destination association. Null is not proof of absence.
+        for thread_id in [
+            serde_json::json!("independent-thread"),
+            serde_json::json!("source-thread"),
+            serde_json::Value::Null,
+        ] {
+            let mut occupied = header.clone();
+            occupied["threadId"] = thread_id;
+            let occupied_body = format!("{slot}\n{occupied}\n{rest}");
+            fs::write(path, &occupied_body).unwrap();
+            let skipped = import_session(
+                &ImportSessionRequest {
+                    mode: ImportMode::Skip,
+                    ..request.clone()
+                },
+                &session_root,
+            )
+            .unwrap();
+            assert_eq!(skipped.status, ImportItemStatus::Skipped);
+            let error = import_session(&request, &session_root).unwrap_err();
+            assert!(error.starts_with("[session_import_thread_identity]"));
+            assert_eq!(fs::read(path).unwrap(), occupied_body.as_bytes());
+            assert_eq!(fs::read(&source).unwrap(), source_body.as_bytes());
+            assert_eq!(
+                fs::read(target_artifacts.join("original.log")).unwrap(),
+                b"original source attachment"
+            );
+            assert!(!target_artifacts.join("new.log").exists());
+            assert_eq!(
+                fs::read(source_artifacts.join("new.log")).unwrap(),
+                b"new source attachment"
+            );
+            assert!(!fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("artifacts-stage")));
+        }
+
+        // Copy remains available and does not use either occupied thread.
+        let occupied = fs::read(path).unwrap();
+        let copied = import_session(
+            &ImportSessionRequest {
+                mode: ImportMode::Copy,
+                ..request
+            },
+            &session_root,
+        )
+        .unwrap();
+        assert_eq!(copied.status, ImportItemStatus::Copied);
+        let copied_path = Path::new(copied.destination_path.as_ref().unwrap());
+        let copied_body = fs::read_to_string(copied_path).unwrap();
+        let copied_header: serde_json::Value =
+            serde_json::from_str(copied_body.lines().nth(1).unwrap()).unwrap();
+        assert!(copied_header.get("threadId").is_none());
+        assert_ne!(copied_header["id"], header["id"]);
+        assert_eq!(copied_header["timestamp"], header["timestamp"]);
+        assert_eq!(copied_header["importSource"]["id"], source_header["id"]);
+        assert_eq!(fs::read(path).unwrap(), occupied);
+        assert_eq!(fs::read(&source).unwrap(), source_body.as_bytes());
+    }
+
+    #[test]
+    fn omp_update_rechecks_complete_target_header_after_lease_before_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let target_cwd = root.path().to_string_lossy().into_owned();
+        let source_id = "synthetic-source-id";
+        let target = import_destination(
+            root.path(),
+            &target_cwd,
+            "omp",
+            source_id,
+            ImportMode::Update,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .unwrap();
+        let destination = target.path;
+        let header = serde_json::json!({
+            "type": "session", "id": target.session_id, "cwd": target_cwd,
+            "importSource": { "type": "omp", "id": source_id }
+        });
+        let valid = format!("{header}\n");
+        fs::write(&destination, &valid).unwrap();
+        let selected = import_destination(
+            root.path(),
+            &target_cwd,
+            "omp",
+            source_id,
+            ImportMode::Update,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(selected.status, ImportItemStatus::Updated);
+        let target_artifacts = destination.with_extension("");
+        fs::create_dir(&target_artifacts).unwrap();
+        fs::write(target_artifacts.join("kept.log"), b"kept").unwrap();
+
+        let mut distinct_thread = header.clone();
+        distinct_thread["threadId"] = serde_json::json!("newly-associated-thread");
+        let mut different_identity = header.clone();
+        different_identity["cwd"] = serde_json::json!("/different/project");
+        let mut different_source = header.clone();
+        different_source["importSource"]["id"] = serde_json::json!("different-source");
+        let mut large = header.clone();
+        large["padding"] = serde_json::json!("x".repeat(64 * 1024));
+        let duplicate_id = format!("{{\"id\":\"ambiguous\",{}", &valid[1..]);
+        let cases = [
+            format!("{distinct_thread}\n"),
+            format!("{different_identity}\n"),
+            format!("{different_source}\n"),
+            format!("{large}\n"),
+            valid.trim_end_matches('\n').to_owned(),
+            duplicate_id,
+            format!("{{\"type\":\"custom\"}}\n{valid}"),
+        ];
+        for (index, body) in cases.into_iter().enumerate() {
+            // Simulate a changed target after selection but before the commit
+            // acquires ownership. No writer/rename callback may run.
+            fs::write(&destination, &body).unwrap();
+            let staging = destination
+                .parent()
+                .unwrap()
+                .join(format!(".fixture.artifacts-stage.{index}"));
+            fs::create_dir(&staging).unwrap();
+            fs::write(staging.join("new.log"), b"new").unwrap();
+            let result = commit_import_with(
+                &destination,
+                b"new JSONL",
+                Some(staging.clone()),
+                Some(super::OmpImportTarget::Update {
+                    id: &selected.session_id,
+                    cwd: &target_cwd,
+                    source_id,
+                }),
+                |_path, _bytes| panic!("unverified target was written"),
+                |_from, _to| panic!("unverified target artifacts were moved"),
+            );
+            assert!(result
+                .unwrap_err()
+                .starts_with("[session_import_thread_identity]"));
+            assert_eq!(fs::read(&destination).unwrap(), body.as_bytes());
+            assert_eq!(
+                fs::read(target_artifacts.join("kept.log")).unwrap(),
+                b"kept"
+            );
+            assert!(!target_artifacts.join("new.log").exists());
+            assert!(!staging.exists());
+        }
+
+        // A newly allocated copy must not overwrite a target that appeared.
+        let occupied = fs::read(&destination).unwrap();
+        let error = commit_import_with(
+            &destination,
+            b"new JSONL",
+            None,
+            Some(super::OmpImportTarget::New),
+            |_path, _bytes| panic!("racing destination was written"),
+            |_from, _to| panic!("racing destination artifacts were moved"),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("[session_import_thread_identity]"));
+        assert_eq!(fs::read(&destination).unwrap(), occupied);
+
+        // A selected Update cannot be silently reclassified as a new import
+        // when the destination disappeared before ownership was acquired.
+        fs::remove_file(&destination).unwrap();
+        let error = commit_import_with(
+            &destination,
+            b"new JSONL",
+            None,
+            Some(super::OmpImportTarget::Update {
+                id: &selected.session_id,
+                cwd: &target_cwd,
+                source_id,
+            }),
+            |_path, _bytes| panic!("missing destination was written"),
+            |_from, _to| panic!("missing destination artifacts were moved"),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("[session_import_thread_identity]"));
+        assert!(!destination.exists());
+        assert_eq!(
+            fs::read(target_artifacts.join("kept.log")).unwrap(),
+            b"kept"
+        );
+    }
+
+    #[test]
+    fn omp_update_requires_the_lease_for_its_exact_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("current.jsonl");
+        let other = root.path().join("other.jsonl");
+        let header = serde_json::json!({
+            "type": "session", "id": "destination-id", "cwd": "/synthetic/project",
+            "importSource": { "type": "omp", "id": "source-id" }
+        });
+        let body = format!("{header}\n");
+        fs::write(&destination, &body).unwrap();
+        fs::write(&other, &body).unwrap();
+        let target = super::OmpImportTarget::Update {
+            id: "destination-id",
+            cwd: "/synthetic/project",
+            source_id: "source-id",
+        };
+        let wrong = SessionLease::acquire(&other, SessionLeasePurpose::Import, false).unwrap();
+        assert!(super::verify_omp_import_target(&destination, &target, Some(&wrong)).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), body.as_bytes());
+        drop(wrong);
+        let correct =
+            SessionLease::acquire(&destination, SessionLeasePurpose::Import, false).unwrap();
+        assert!(super::verify_omp_import_target(&destination, &target, Some(&correct)).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn omp_import_identity_probe_rejects_replaced_symlink_before_read() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("destination.jsonl");
+        let unrelated = root.path().join("unrelated.jsonl");
+        let record = br#"{"type":"session","importSource":{"type":"omp","id":"source-id"}}"#;
+        fs::write(&destination, record).unwrap();
+        fs::write(&unrelated, record).unwrap();
+        assert!(super::existing_import_matches_source(&destination, "omp", "source-id").unwrap());
+        fs::remove_file(&destination).unwrap();
+        std::os::unix::fs::symlink(&unrelated, &destination).unwrap();
+        assert!(super::existing_import_matches_source(&destination, "omp", "source-id").is_err());
+        assert_eq!(fs::read(&unrelated).unwrap(), record);
+        assert!(fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn omp_import_identity_probe_rejects_replaced_fifo_without_waiting_for_writer() {
+        use std::ffi::CString;
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        use std::sync::mpsc;
+
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("destination.jsonl");
+        let record = br#"{"type":"session","importSource":{"type":"omp","id":"source-id"}}"#;
+        fs::write(&destination, record).unwrap();
+        assert!(super::existing_import_matches_source(&destination, "omp", "source-id").unwrap());
+        fs::remove_file(&destination).unwrap();
+        let c_path = CString::new(destination.as_os_str().as_bytes()).unwrap();
+        // SAFETY: this is a valid NUL-terminated path in our owned test directory.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+        let (sender, receiver) = mpsc::channel();
+        let worker_path = destination.clone();
+        let worker = thread::spawn(move || {
+            sender
+                .send(super::existing_import_matches_source(
+                    &worker_path,
+                    "omp",
+                    "source-id",
+                ))
+                .unwrap();
+        });
+        // Watchdog for blocking open/read, not a filesystem speed assertion.
+        let result = receiver.recv_timeout(Duration::from_secs(5));
+        if result.is_err() {
+            // Release a regressed blocking reader by supplying and closing a
+            // writer before joining it. Opening only the writer is nonblocking.
+            let mut writer = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&destination)
+                .unwrap();
+            writer.write_all(record).unwrap();
+        }
+        worker.join().unwrap();
+        assert!(result
+            .expect("OMP import identity probe waited for a FIFO writer")
+            .unwrap_err()
+            .contains("обычный JSONL-файл"));
     }
 
     #[test]
@@ -13564,6 +14048,7 @@ mod tests {
             &destination,
             b"new session",
             Some(staging.clone()),
+            None,
             atomic_write_file,
             |source, target| {
                 rename_calls += 1;
@@ -13617,6 +14102,7 @@ mod tests {
             &destination,
             b"new session",
             Some(staging.clone()),
+            None,
             |_path, _body| Err("injected session commit failure".to_owned()),
             |source, target| fs::rename(source, target).map_err(|error| error.to_string()),
         )
@@ -13901,6 +14387,7 @@ mod tests {
                 &writer_destination,
                 b"new session",
                 Some(writer_staging.clone()),
+                None,
                 atomic_write_file,
                 |from, to| {
                     fs::rename(from, to).map_err(|error| error.to_string())?;

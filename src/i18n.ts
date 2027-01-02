@@ -752,6 +752,8 @@ export const UI_TEXT = {
     collapseSessionGroup: "Свернуть дочерние сессии",
     importSession: "Импорт Codex/OMP",
     importSessionInUse: "Невозможно импортировать: сессия используется",
+    importSessionThreadIdentity:
+      "Невозможно перезаписать сессию OMP: она связана с потоком ACP или её идентичность не подтверждена. Создайте новую копию.",
     importSessionInvalidUtf8:
       "Невозможно импортировать: файл содержит повреждённый текст UTF-8. Исходный файл не изменён.",
     importSessionInvalidCodexJson:
@@ -2514,6 +2516,8 @@ export const UI_TEXT = {
     collapseSessionGroup: "Collapse child sessions",
     importSession: "Import Codex/OMP",
     importSessionInUse: "Cannot import: the session is in use",
+    importSessionThreadIdentity:
+      "Cannot overwrite the OMP session: it belongs to an ACP thread or its identity could not be verified. Create a new copy instead.",
     importSessionInvalidUtf8:
       "Cannot import: the file contains invalid UTF-8 text. The source file was not changed.",
     importSessionInvalidCodexJson:
@@ -4255,6 +4259,8 @@ export const UI_TEXT = {
     collapseSessionGroup: "折叠子会话",
     importSession: "导入 Codex/OMP",
     importSessionInUse: "无法导入：会话正在使用中",
+    importSessionThreadIdentity:
+      "无法覆盖 OMP 会话：它属于 ACP 线程，或无法确认其身份。请改为创建新副本。",
     importSessionInvalidUtf8: "无法导入：文件包含无效的 UTF-8 文本。源文件未被更改。",
     importCodex: "从 Codex 导入",
     refresh: "刷新列表",
