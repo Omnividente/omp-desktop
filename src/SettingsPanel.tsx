@@ -464,18 +464,23 @@ function credentialStatusLabel(language: Lang, credential: OmpCredentialInfo): s
   )
 }
 
-function hasStencilChatEstimate(account: OmpAccountUsageInfo): boolean {
+function isScopedChatRoute(provider: string, routeId: string): boolean {
+  return (provider === "stencil" || provider === "zai") && routeId === `${provider}:chat`
+}
+
+function hasScopedChatEstimate(account: OmpAccountUsageInfo): boolean {
   return (
-    account.provider === "stencil" &&
     account.status === "limited" &&
     account.routingEvidence === "usage" &&
     account.routingEligible &&
-    account.routes.some((route) => route.id === "stencil:chat" && route.routingEligible)
+    account.routes.some(
+      (route) => isScopedChatRoute(account.provider, route.id) && route.routingEligible,
+    )
   )
 }
 
 function accountStatusLabel(language: Lang, account: OmpAccountUsageInfo): string {
-  if (hasStencilChatEstimate(account)) return t(language, "accountStatusChatEstimate")
+  if (hasScopedChatEstimate(account)) return t(language, "accountStatusChatEstimate")
   if (
     account.status === "limited" &&
     account.routingEligible &&
@@ -504,7 +509,7 @@ function accountCredentialTypeLabel(
 }
 
 function accountRoutingLabel(language: Lang, account: OmpAccountUsageInfo): string {
-  if (hasStencilChatEstimate(account)) return t(language, "accountRoutingChatAllowedByLimits")
+  if (hasScopedChatEstimate(account)) return t(language, "accountRoutingChatAllowedByLimits")
   if (account.routingEvidence === "usage") {
     if (!account.routingEligible && account.status === "unavailable") {
       return t(language, "accountRoutingUnavailable")
@@ -3236,8 +3241,7 @@ export function SettingsPanel({
                                             key={route.id}
                                           >
                                             {route.label}
-                                            {account.provider === "stencil" &&
-                                            route.id === "stencil:chat"
+                                            {isScopedChatRoute(account.provider, route.id)
                                               ? ` · ${t(language, "accountRouteChat")}`
                                               : ""}
                                             : {accountRouteStatusLabel(language, route.status)}
@@ -3388,7 +3392,16 @@ export function SettingsPanel({
                                 className={`credential-status is-${enabled ? credential.status : "disabled"}`}
                               >
                                 {enabled
-                                  ? credentialStatusLabel(language, credential)
+                                  ? credential.provider === "zai" &&
+                                    credential.available &&
+                                    credential.status === "limited" &&
+                                    accounts.some(
+                                      (account) =>
+                                        account.provider === "zai" &&
+                                        hasScopedChatEstimate(account),
+                                    )
+                                    ? t(language, "accountStatusChatEstimate")
+                                    : credentialStatusLabel(language, credential)
                                   : t(language, "providerDisabled")}
                               </span>
                               <small>
