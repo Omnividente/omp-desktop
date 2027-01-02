@@ -23,7 +23,7 @@ use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::AppHandle;
@@ -2160,7 +2160,7 @@ pub(crate) fn read_scoped_project_dialogue(
     // a matching summary read from a previous file to a replacement's messages.
     let names = load_codex_thread_names();
     let session = parse_session_regions(&path, &regions)?
-        .map(|parsed| parsed.with_names(&names))
+        .map(|parsed| parsed.with_names(&names.titles))
         .filter(|session| {
             session.id == scope.session_id
                 && session.cwd == scope.cwd
@@ -2545,7 +2545,7 @@ pub(crate) fn read_verified_session_transcript(
     }
     let names = load_codex_thread_names();
     let session = parse_session_regions(&path, &regions)?
-        .map(|parsed| parsed.with_names(&names))
+        .map(|parsed| parsed.with_names(&names.titles))
         .filter(|session| {
             session.id == expected.id
                 && session.cwd == expected.cwd
@@ -4417,7 +4417,7 @@ fn list_codex_sessions_from_root(root: &Path) -> Result<Vec<CodexSessionSummary>
     let sessions = files
         .into_iter()
         .filter_map(|path| {
-            parse_codex_session_with_names(&path, &thread_names)
+            parse_codex_session_with_names(&path, &thread_names.titles)
                 .ok()
                 .flatten()
         })
@@ -5850,7 +5850,7 @@ fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<Session
         .cloned()
         .collect::<HashSet<_>>();
     let thread_names = load_codex_thread_names();
-    let names_stamp = thread_names_stamp(&thread_names);
+    let names_stamp = thread_names.stamp();
     let mut project_keys = HashMap::new();
     let mut resolve_project_key = |cwd: &str| scan_project_key(&mut project_keys, cwd);
     for path in files {
@@ -5859,7 +5859,7 @@ fn scan_sessions_with_mode(root: &Path, recover_history: bool) -> Result<Session
         }
         match parse_session_cached_with_project_key(
             &path,
-            &thread_names,
+            &thread_names.titles,
             names_stamp,
             &mut resolve_project_key,
         ) {
@@ -6040,8 +6040,8 @@ fn collect_jsonl_files_guarded(
 
 pub(crate) fn parse_session(path: &Path) -> Result<Option<SessionSummary>, String> {
     let thread_names = load_codex_thread_names();
-    let names_stamp = thread_names_stamp(&thread_names);
-    parse_session_cached(path, &thread_names, names_stamp)
+    let names_stamp = thread_names.stamp();
+    parse_session_cached(path, &thread_names.titles, names_stamp)
 }
 
 fn restorable_session_model(
@@ -6390,7 +6390,7 @@ fn read_codex_discovery_prefix(path: &Path) -> Result<String, String> {
 
 fn parse_codex_session(path: &Path) -> Result<Option<CodexSessionSummary>, String> {
     let thread_names = load_codex_thread_names();
-    parse_codex_session_with_names(path, &thread_names)
+    parse_codex_session_with_names(path, &thread_names.titles)
 }
 
 fn parse_codex_session_with_names(
@@ -6959,11 +6959,39 @@ fn now_iso() -> String {
         })
 }
 
+// Share the immutable title map between readers. Only callers that need the
+// summary-cache stamp pay to sort and hash it, at most once per snapshot.
+#[derive(Default)]
+struct CodexThreadNamesSnapshot {
+    titles: HashMap<String, String>,
+    stamp: OnceLock<u64>,
+    #[cfg(test)]
+    stamp_computations: std::sync::atomic::AtomicUsize,
+}
+
+impl CodexThreadNamesSnapshot {
+    fn new(titles: HashMap<String, String>) -> Self {
+        Self {
+            titles,
+            ..Self::default()
+        }
+    }
+
+    fn stamp(&self) -> u64 {
+        *self.stamp.get_or_init(|| {
+            #[cfg(test)]
+            self.stamp_computations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            thread_names_stamp(&self.titles)
+        })
+    }
+}
+
 struct CachedCodexIndex {
     path: PathBuf,
     modified: SystemTime,
     len: u64,
-    names: HashMap<String, String>,
+    snapshot: Arc<CodexThreadNamesSnapshot>,
 }
 
 static CODEX_INDEX_CACHE: LazyLock<Mutex<Option<CachedCodexIndex>>> =
@@ -7005,48 +7033,55 @@ pub(crate) fn lock_session_cache_for_test() -> std::sync::MutexGuard<'static, ()
         .unwrap_or_else(|p| p.into_inner())
 }
 
-fn load_codex_thread_names() -> HashMap<String, String> {
+fn load_codex_thread_names() -> Arc<CodexThreadNamesSnapshot> {
     #[cfg(test)]
     if let Some(names) = TEST_CODEX_THREAD_NAMES.with(|names| names.borrow().clone()) {
-        return names;
+        return Arc::new(CodexThreadNamesSnapshot::new(names));
     }
     let Ok(root) = codex_sessions_root() else {
         // An invalid explicit home must not read titles from a different profile.
-        return HashMap::new();
+        return Arc::default();
     };
     load_codex_thread_names_from_root(&root)
 }
 
-fn load_codex_thread_names_from_root(root: &Path) -> HashMap<String, String> {
+fn load_codex_thread_names_from_root(root: &Path) -> Arc<CodexThreadNamesSnapshot> {
     let Some(index_path) = root
         .parent()
         .map(|directory| directory.join("session_index.jsonl"))
     else {
-        return HashMap::new();
+        return Arc::default();
     };
     load_codex_thread_names_from_path(&index_path)
 }
 
-fn load_codex_thread_names_from_path(index_path: &Path) -> HashMap<String, String> {
+fn load_codex_thread_names_from_path(index_path: &Path) -> Arc<CodexThreadNamesSnapshot> {
+    load_codex_thread_names_cached(index_path, &CODEX_INDEX_CACHE)
+}
+
+fn load_codex_thread_names_cached(
+    index_path: &Path,
+    cache: &Mutex<Option<CachedCodexIndex>>,
+) -> Arc<CodexThreadNamesSnapshot> {
     let Ok(metadata) = fs::metadata(index_path) else {
-        let mut cache = CODEX_INDEX_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
         *cache = None;
-        return HashMap::new();
+        return Arc::default();
     };
     let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
     let len = metadata.len();
 
     {
-        let cache = CODEX_INDEX_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        let cache = cache.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(cached) = cache.as_ref() {
             if cached.path == index_path && cached.modified == modified && cached.len == len {
-                return cached.names.clone();
+                return Arc::clone(&cached.snapshot);
             }
         }
     }
 
     let Ok(text) = fs::read_to_string(index_path) else {
-        return HashMap::new();
+        return Arc::default();
     };
 
     let names: HashMap<String, String> = text
@@ -7062,14 +7097,15 @@ fn load_codex_thread_names_from_path(index_path: &Path) -> HashMap<String, Strin
         })
         .collect();
 
-    let mut cache = CODEX_INDEX_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let snapshot = Arc::new(CodexThreadNamesSnapshot::new(names));
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
     *cache = Some(CachedCodexIndex {
         path: index_path.to_path_buf(),
         modified,
         len,
-        names: names.clone(),
+        snapshot: Arc::clone(&snapshot),
     });
-    names
+    snapshot
 }
 
 fn codex_sessions_root() -> Result<PathBuf, String> {
@@ -8383,8 +8419,11 @@ mod tests {
         assert_eq!(sessions[0].title, "Custom profile title");
         assert!(Path::new(&sessions[0].file_path).starts_with(&root));
         let names = super::load_codex_thread_names_from_root(&root);
-        assert_eq!(names.get("custom-only").unwrap(), "Custom profile title");
-        assert!(!names.contains_key("default-only"));
+        assert_eq!(
+            names.titles.get("custom-only").unwrap(),
+            "Custom profile title"
+        );
+        assert!(!names.titles.contains_key("default-only"));
 
         let default_root = super::codex_sessions_root_from(None, Some(&profile)).unwrap();
         let defaults = super::list_codex_sessions_from_root(&default_root).unwrap();
@@ -8488,13 +8527,13 @@ mod tests {
 
         let names1 = super::load_codex_thread_names_from_path(&index_path);
         assert_eq!(
-            names1.get("session-1").map(String::as_str),
+            names1.titles.get("session-1").map(String::as_str),
             Some("Thread Alpha")
         );
 
         let names2 = super::load_codex_thread_names_from_path(&index_path);
         assert_eq!(
-            names2.get("session-1").map(String::as_str),
+            names2.titles.get("session-1").map(String::as_str),
             Some("Thread Alpha")
         );
 
@@ -8507,19 +8546,144 @@ mod tests {
 
         let names3 = super::load_codex_thread_names_from_path(&index_path);
         assert_eq!(
-            names3.get("session-1").map(String::as_str),
+            names3.titles.get("session-1").map(String::as_str),
             Some("Thread Beta")
         );
         assert_eq!(
-            names3.get("session-2").map(String::as_str),
+            names3.titles.get("session-2").map(String::as_str),
             Some("Thread Gamma")
         );
 
         fs::remove_file(&index_path).expect("index file should be removable");
         let names4 = super::load_codex_thread_names_from_path(&index_path);
-        assert!(names4.is_empty());
+        assert!(names4.titles.is_empty());
 
         fs::remove_dir_all(directory).expect("fixture directory should be removable");
+    }
+
+    fn write_title_index_at(path: &Path, bytes: &[u8], seconds: u64) {
+        fs::write(path, bytes).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn codex_title_snapshot_shares_map_and_computes_stamp_once() {
+        use std::sync::{atomic::Ordering, Arc, Mutex};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session_index.jsonl");
+        let other_path = directory.path().join("other_index.jsonl");
+        let cache = Mutex::new(None);
+        let alpha = b"{\"id\":\"a\",\"thread_name\":\"Alpha\"}\n";
+        let bravo = b"{\"id\":\"a\",\"thread_name\":\"Bravo\"}\n";
+        let delta = b"{\"id\":\"a\",\"thread_name\":\"Delta\"}\n";
+        let longer = b"{\"id\":\"a\",\"thread_name\":\"Longer\"}\n";
+        let now = 1_700_000_000;
+        write_title_index_at(&path, alpha, now);
+        let load = |path: &Path| super::load_codex_thread_names_cached(path, &cache);
+        let first = load(&path);
+        let warm = load(&path);
+        assert!(Arc::ptr_eq(&first, &warm));
+        assert_eq!(first.titles["a"], "Alpha");
+        assert!(first.stamp.get().is_none());
+        assert_eq!(first.stamp_computations.load(Ordering::Relaxed), 0);
+        let (left, right) = thread::scope(|scope| {
+            let left = scope.spawn(|| first.stamp());
+            let right = scope.spawn(|| warm.stamp());
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        assert_eq!(left, super::thread_names_stamp(&first.titles));
+        assert_eq!(left, right);
+        assert_eq!(load(&path).stamp(), left);
+        assert_eq!(first.stamp_computations.load(Ordering::Relaxed), 1);
+
+        // A same-size update with a different mtime gets a new immutable snapshot.
+        let before = fs::metadata(&path).unwrap();
+        write_title_index_at(&path, bravo, now + 2);
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_ne!(before.modified().unwrap(), after.modified().unwrap());
+        let next = load(&path);
+        assert!(!Arc::ptr_eq(&first, &next));
+        assert_eq!(next.titles["a"], "Bravo");
+        assert!(next.stamp.get().is_none());
+        assert_eq!(next.stamp_computations.load(Ordering::Relaxed), 0);
+        assert_ne!(next.stamp(), left);
+        assert_eq!(first.titles["a"], "Alpha");
+        assert_eq!(first.stamp(), left);
+
+        // Metadata-key behavior is unchanged, including an exact stamp reuse.
+        write_title_index_at(&path, delta, now + 2);
+        let unchanged = fs::metadata(&path).unwrap();
+        assert_eq!(after.len(), unchanged.len());
+        assert_eq!(after.modified().unwrap(), unchanged.modified().unwrap());
+        assert!(Arc::ptr_eq(&next, &load(&path)));
+
+        write_title_index_at(&other_path, delta, now + 2);
+        let other = fs::metadata(&other_path).unwrap();
+        assert_eq!(after.len(), other.len());
+        assert_eq!(after.modified().unwrap(), other.modified().unwrap());
+        let different_path = load(&other_path);
+        assert!(!Arc::ptr_eq(&next, &different_path));
+        assert_eq!(different_path.titles["a"], "Delta");
+
+        write_title_index_at(&other_path, longer, now + 2);
+        let changed_length = fs::metadata(&other_path).unwrap();
+        assert_ne!(other.len(), changed_length.len());
+        assert_eq!(
+            other.modified().unwrap(),
+            changed_length.modified().unwrap()
+        );
+        assert_eq!(load(&other_path).titles["a"], "Longer");
+        assert_eq!(different_path.titles["a"], "Delta");
+    }
+
+    #[test]
+    fn codex_title_snapshot_preserves_index_read_error_policy() {
+        use std::sync::{Arc, Mutex};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session_index.jsonl");
+        let cache = Mutex::new(None);
+        let load = || super::load_codex_thread_names_cached(&path, &cache);
+        let valid = concat!(
+            "{\"id\":\" a \",\"thread_name\":\" first \"}\n",
+            "malformed\n",
+            "{\"id\":\"a\",\"thread_name\":\" \"}\n",
+            "{\"id\":\" \",\"thread_name\":\"ignored\"}\n",
+            "{\"id\":7,\"thread_name\":\"ignored\"}\n",
+            "{\"id\":\"a\",\"thread_name\":\" Последний 東京 \"}"
+        );
+        write_title_index_at(&path, valid.as_bytes(), 1_700_000_000);
+        let good = load();
+        assert_eq!(good.titles.len(), 1);
+        assert_eq!(good.titles["a"], "Последний 東京");
+
+        // A non-UTF-8 byte invalidates the entire file, not just that row.
+        // On read error the previous cache entry is not overwritten or returned.
+        write_title_index_at(
+            &path,
+            b"{\"id\":\"a\",\"thread_name\":\"valid\"}\n\xff\n",
+            1_700_000_002,
+        );
+        let invalid = load();
+        assert!(invalid.titles.is_empty());
+        assert!(invalid.stamp.get().is_none());
+        assert!(load().titles.is_empty());
+        assert!(Arc::ptr_eq(
+            &good,
+            &cache.lock().unwrap().as_ref().unwrap().snapshot
+        ));
+        assert_eq!(good.titles["a"], "Последний 東京");
+
+        fs::remove_file(&path).unwrap();
+        assert!(load().titles.is_empty());
+        assert!(cache.lock().unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -9616,7 +9780,7 @@ mod tests {
         fs::remove_file(&alias).unwrap();
         symlink(&project_b, &alias).unwrap();
         assert!(super::session_file_stamp(&path).unwrap() == stamp);
-        assert!(super::load_codex_thread_names().is_empty());
+        assert!(super::load_codex_thread_names().titles.is_empty());
         let expected = path_key(project_b.to_str().unwrap());
         assert_eq!(path_key(alias.to_str().unwrap()), expected);
         // An uncached parse has always used the current alias target.
@@ -12148,16 +12312,18 @@ mod tests {
         });
         {
             let _nested = IsolatedCodexThreadNames::new();
-            assert!(super::load_codex_thread_names().is_empty());
+            assert!(super::load_codex_thread_names().titles.is_empty());
         }
         thread::spawn(|| {
             let _other_thread = IsolatedCodexThreadNames::new();
-            assert!(super::load_codex_thread_names().is_empty());
+            assert!(super::load_codex_thread_names().titles.is_empty());
         })
         .join()
         .unwrap();
         assert_eq!(
-            super::load_codex_thread_names().get("synthetic-session"),
+            super::load_codex_thread_names()
+                .titles
+                .get("synthetic-session"),
             Some(&"synthetic-title".to_owned())
         );
         drop(isolated);
