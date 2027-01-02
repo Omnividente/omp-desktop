@@ -202,7 +202,12 @@ fn legacy_idle_later_dialogue_anchor_still_points_to_the_same_row() {
     let _names = IsolatedCodexThreadNames::new();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("idle.jsonl");
-    let r = rows();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    assert!(project.is_absolute());
+    let mut r = rows();
+    r[0]["cwd"] = json!(project.to_str().unwrap());
     let mut bytes = String::new();
     for row in &r[..5] {
         bytes += &format!("{row}\n");
@@ -217,6 +222,8 @@ fn legacy_idle_later_dialogue_anchor_still_points_to_the_same_row() {
     };
     let t = super::read_session_transcript_at_match(path.to_str().unwrap(), dir.path(), &anchor)
         .unwrap();
+    assert!(t.entries[1].idle_compaction.is_some());
+    assert_eq!(t.matched_entry_index, Some(3));
     assert_eq!(t.entries[t.matched_entry_index.unwrap()].id, "later");
 }
 
